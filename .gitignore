@@ -545,3 +545,6 @@ Client/resources/devices/output/
 
 # Local instrumented CMake builds
 /build-*/
+
+# Local XM6 lab material (separate private repo, never commit)
+captures/
