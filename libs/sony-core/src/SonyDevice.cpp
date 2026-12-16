@@ -72,7 +72,7 @@ void SonyDevice::connect(const transport::DeviceAddress& address, std::string_vi
             // connect and let the caller retry on a fresh connection (#11).
             Logger::warn(LogCategory::Device, "Device init handshake failed: " + std::string(ex.what()));
             if (_session) _session->disconnect();
-            throw;
+            throw SonyException(SonyErrorCode::Timeout, "Device did not respond during initialization");
         }
     }
 
