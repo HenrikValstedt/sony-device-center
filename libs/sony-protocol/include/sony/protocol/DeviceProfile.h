@@ -78,6 +78,8 @@ struct DeviceCapabilities
     bool wearSensor = false;
 
     bool multipoint = false;
+
+    bool listeningMode = false;
 };
 
 [[nodiscard]] inline bool autoPowerOffIndexSupported(const DeviceCapabilities& c, int index) noexcept {

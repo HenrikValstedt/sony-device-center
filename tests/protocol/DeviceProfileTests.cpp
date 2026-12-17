@@ -82,6 +82,7 @@ TEST_CASE("DeviceProfileRegistry: provides immediate capabilities for known mode
         REQUIRE_FALSE(autoPowerOffIndexSupported(profile->capabilities, 2));
         REQUIRE(profile->capabilities.firmwareInfo == true);
         REQUIRE(profile->capabilities.codecInfo == true);
+        REQUIRE(profile->capabilities.listeningMode == false);
     }
 
     SECTION("WH-1000XM6 (V2, 10-band equalizer, no Clear Bass)")
@@ -106,6 +107,7 @@ TEST_CASE("DeviceProfileRegistry: provides immediate capabilities for known mode
         REQUIRE(autoPowerOffIndexSupported(profile->capabilities, 5));
         for (int index : {1, 2, 3, 4})
             REQUIRE_FALSE(autoPowerOffIndexSupported(profile->capabilities, index));
+        REQUIRE(profile->capabilities.listeningMode == true);
     }
 
     SECTION("WF-1000XM5 (TWS Earbuds, V2)")
