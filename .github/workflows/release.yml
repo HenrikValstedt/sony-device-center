@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      macos:
+        description: 'Also build the macOS DMG'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -167,6 +172,8 @@ jobs:
   macos:
     name: macOS disk image (DMG)
     needs: check-version
+    # xm6-everything: skipped on manual runs unless asked for (no free macOS runners).
+    if: github.event_name != 'workflow_dispatch' || inputs.macos
     runs-on: macos-latest
     env:
       # Opt in only after configuring the six secrets in packaging/README.md.
