@@ -164,6 +164,7 @@ Json JsonProtocol::execute(const Json& request, IDeviceService& service) {
                 dev->setListeningMode(*mode, roomSize);
             }
             else throw std::invalid_argument("Unknown method: " + method);
+            service.deferMaintenance();
             data = snapshot(service);
         }
         response["ok"] = true; response["data"] = std::move(data);
