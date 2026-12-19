@@ -167,11 +167,11 @@ TEST_CASE("WH-1000XM6 color code is read once per connection", "[core][device]")
     SECTION("Captured reply (fw 3.1.5)") {
         transport->colorReply = {0x05, 0x03, 0x30, 0x01};
         service.connect(address, "WH-1000XM6");
-        CHECK(info().find("Color code") == std::string::npos);
+        CHECK(service.snapshot()->colorCode == 1);
         // Two rounds of the nine polling steps sonyd runs.
         for (int i = 0; i < 18; ++i) service.activeDevice()->refreshSettingsStep();
         CHECK(requests() == 1);
-        CHECK(service.snapshot()->colorCode == 1);
+        CHECK(JsonProtocol::snapshot(service)["colorCode"] == 1);
         CHECK(info().find("Color code: 1\n") != std::string::npos);
     }
     SECTION("Short reply") {

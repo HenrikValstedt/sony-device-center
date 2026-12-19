@@ -175,6 +175,8 @@ void SonyDevice::refreshAll() {
     refreshNoiseControl();
     refreshEqualizer();
     refreshDsee();
+    // Read here and not while polling, so the GUI shows the right artwork at once.
+    refreshColor();
 }
 
 void SonyDevice::refreshBattery() {
@@ -420,7 +422,7 @@ void SonyDevice::refreshSettingsStep() {
     if (step == 1) { refreshEqualizer(); return; }
     if (step == 2) { refreshDsee(); return; }
     if (step == 3) { refreshCodec(); return; }
-    if (step == 4) { refreshFirmware(); refreshColor(); return; }
+    if (step == 4) { refreshFirmware(); return; }
     std::string feature;
     try {
         if (step == 5 && _capabilities.speakToChat) {
