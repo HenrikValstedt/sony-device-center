@@ -1117,6 +1117,9 @@ ApplicationWindow {
                                 Layout.alignment: Qt.AlignHCenter
                                 Layout.topMargin: 30
                                 spacing: 11
+                                enabled: controller.connected
+                                opacity: controller.connected ? 1.0 : 0.42
+                                Behavior on opacity { NumberAnimation { duration: window.tSlow; easing.type: Easing.OutQuad } }
 
                                 PillButton {
                                     text: "Noise Cancelling"
@@ -1190,6 +1193,9 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 132
                         spacing: 14
+                        enabled: controller.connected
+                        opacity: controller.connected ? 1.0 : 0.42
+                        Behavior on opacity { NumberAnimation { duration: window.tSlow; easing.type: Easing.OutQuad } }
 
                         Repeater {
                             model: [
@@ -1414,6 +1420,9 @@ ApplicationWindow {
                     Flow {
                         Layout.fillWidth: true
                         spacing: 8
+                        enabled: controller.connected
+                        opacity: controller.connected ? 1.0 : 0.42
+                        Behavior on opacity { NumberAnimation { duration: window.tSlow; easing.type: Easing.OutQuad } }
 
                         Repeater {
                             // WH-1000XM6: the presets and names Sound Connect shows, in its order.
@@ -1481,6 +1490,9 @@ ApplicationWindow {
 
                     // Equalizer bands
                     Card {
+                        enabled: controller.connected
+                        opacity: controller.connected ? 1.0 : 0.42
+                        Behavior on opacity { NumberAnimation { duration: window.tSlow; easing.type: Easing.OutQuad } }
                         Layout.fillWidth: true
                         Layout.fillHeight: true
 
@@ -1566,6 +1578,9 @@ ApplicationWindow {
                         visible: controller.hasClearBass
                         Layout.fillWidth: true
                         Layout.preferredHeight: 96
+                        enabled: controller.connected
+                        opacity: controller.connected ? 1.0 : 0.42
+                        Behavior on opacity { NumberAnimation { duration: window.tSlow; easing.type: Easing.OutQuad } }
 
                         RowLayout {
                             anchors.fill: parent
