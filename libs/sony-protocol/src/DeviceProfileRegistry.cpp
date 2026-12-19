@@ -115,6 +115,7 @@ const std::vector<DeviceProfile>& getStaticProfiles() {
                 .autoPowerOff = true,
                 .autoPowerOffChoices = AutoPowerOffChoices::WearOrNever,
                 .firmwareInfo = true,
+                .colorInfo = true,
                 .codecInfo = true,
                 .wearSensor = true,
                 .multipoint = true

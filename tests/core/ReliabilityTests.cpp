@@ -149,6 +149,56 @@ TEST_CASE("Codec and firmware can be read without the polling loop", "[core][dev
         CHECK(transport->sentFrames().size() == sent);
     }
 }
+TEST_CASE("WH-1000XM6 color code is read once per connection", "[core][device]") {
+    auto transport = std::make_shared<ReplyTransport>();
+    auto discovery = std::make_shared<FakeDeviceDiscovery>();
+    DeviceService service(transport, discovery);
+    const DeviceAddress address("11:22:33:44:55:66");
+    const auto requests = [&transport] {
+        int count = 0;
+        for (const auto& raw : transport->sentFrames())
+            if (protocol::FrameCodec::decode(raw).payload == std::vector<uint8_t>{0x04, 0x03}) ++count;
+        return count;
+    };
+    const auto info = [&service] {
+        return IpcProtocol::execute(IpcProtocol::parseCommand("info"), service).data;
+    };
+
+    SECTION("Captured reply (fw 3.1.5)") {
+        transport->colorReply = {0x05, 0x03, 0x30, 0x01};
+        service.connect(address, "WH-1000XM6");
+        CHECK(info().find("Color code") == std::string::npos);
+        // Two rounds of the nine polling steps sonyd runs.
+        for (int i = 0; i < 18; ++i) service.activeDevice()->refreshSettingsStep();
+        CHECK(requests() == 1);
+        CHECK(service.snapshot()->colorCode == 1);
+        CHECK(info().find("Color code: 1\n") != std::string::npos);
+    }
+    SECTION("Short reply") {
+        transport->colorReply = {0x05, 0x03, 0x30};
+        service.connect(address, "WH-1000XM6");
+        service.activeDevice()->refreshColor();
+        service.activeDevice()->refreshColor();
+        CHECK(requests() == 1);
+        CHECK_FALSE(service.snapshot()->colorCode.has_value());
+        CHECK(info().find("Color code") == std::string::npos);
+    }
+    SECTION("No reply") {
+        service.connect(address, "WH-1000XM6");
+        service.activeDevice()->refreshColor();
+        service.activeDevice()->refreshColor();
+        CHECK(requests() == 1);
+        CHECK(service.isConnected());
+        CHECK_FALSE(service.snapshot()->colorCode.has_value());
+    }
+    SECTION("Models without a captured reply are not asked") {
+        for (const char* name : {"WH-1000XM5", "WH-1000XM4", "Some Unknown Device"}) {
+            service.connect(address, name);
+            service.activeDevice()->refreshColor();
+            CHECK(requests() == 0);
+        }
+    }
+}
 TEST_CASE("Lifecycle prefers connected candidates and honors explicit selection", "[core][recovery]") {
     auto transport = std::make_shared<ReplyTransport>();
     auto discovery = std::make_shared<FakeDeviceDiscovery>();

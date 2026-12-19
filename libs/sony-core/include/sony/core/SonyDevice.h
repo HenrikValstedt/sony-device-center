@@ -49,6 +49,7 @@ public:
     void refreshDsee();
     void refreshCodec();
     void refreshFirmware();
+    void refreshColor();
     void refreshSettingsStep();
 
     // Control operations
