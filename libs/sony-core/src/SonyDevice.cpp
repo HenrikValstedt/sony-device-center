@@ -55,7 +55,7 @@ void SonyDevice::connect(const transport::DeviceAddress& address, std::string_vi
         const auto& c = _capabilities;
         for (const auto& [name, supported] : std::initializer_list<std::pair<std::string, bool>>{
             {"battery",c.battery},{"noiseControl",c.noiseCancelling || c.ambientSound},
-            {"equalizer",c.equalizer},{"dsee",c.dsee},{"codec",c.codecInfo},{"firmware",c.firmwareInfo},
+            {"equalizer",c.equalizer},{"dsee",c.dsee},{"codec",c.codecInfo},{"firmware",c.firmwareInfo},{"color",c.colorInfo},
             {"speakToChat",c.speakToChat},{"adaptiveVolume",c.adaptiveVolume},{"autoPowerOff",c.autoPowerOff}})
             _state.features[name].availability = supported ? "unknown" : "unsupported";
     }
@@ -175,6 +175,8 @@ void SonyDevice::refreshAll() {
     refreshNoiseControl();
     refreshEqualizer();
     refreshDsee();
+    // Read here and not while polling, so the GUI shows the right artwork at once.
+    refreshColor();
 }
 
 void SonyDevice::refreshBattery() {
@@ -370,6 +372,47 @@ void SonyDevice::_markError(const std::string& feature, const SonyException& ex)
     status.availability = ex.code() == SonyErrorCode::Unsupported ? "unsupported" : status.lastSuccessMs ? "stale" : "unknown";
     status.error = ex.what();
 }
+void SonyDevice::refreshCodec() {
+    if (!_protocol || !_capabilities.codecInfo) return;
+    try {
+        auto value = _protocol->getCodec();
+        if (value.empty()) throw SonyException(SonyErrorCode::InvalidResponse, "Codec not reported");
+        std::lock_guard lock(_stateMutex);
+        _state.codec = value;
+        _markSuccess("codec");
+    } catch (const SonyException& ex) { _markError("codec", ex); }
+    _dispatcher.dispatch(protocol::DeviceStateChanged{snapshot()});
+}
+
+void SonyDevice::refreshFirmware() {
+    if (!_protocol || !_capabilities.firmwareInfo) return;
+    try {
+        auto value = _protocol->getFirmwareVersion();
+        if (value.empty()) throw SonyException(SonyErrorCode::InvalidResponse, "Firmware not reported");
+        std::lock_guard lock(_stateMutex);
+        _state.firmware = value;
+        _markSuccess("firmware");
+    } catch (const SonyException& ex) { _markError("firmware", ex); }
+    _dispatcher.dispatch(protocol::DeviceStateChanged{snapshot()});
+}
+
+void SonyDevice::refreshColor() {
+    if (!_protocol || !_capabilities.colorInfo) return;
+    {
+        // The color never changes, so ask once per connection, answered or not.
+        std::lock_guard lock(_stateMutex);
+        const auto& status = _state.features["color"];
+        if (status.lastSuccessMs || !status.error.empty()) return;
+    }
+    try {
+        const int value = _protocol->getColorCode();
+        std::lock_guard lock(_stateMutex);
+        _state.colorCode = value;
+        _markSuccess("color");
+    } catch (const SonyException& ex) { _markError("color", ex); }
+    _dispatcher.dispatch(protocol::DeviceStateChanged{snapshot()});
+}
+
 void SonyDevice::refreshSettingsStep() {
     if (!_protocol || !isConnected()) return;
     // Nine steps, each scheduled separately. Optional features are never probed
@@ -378,17 +421,11 @@ void SonyDevice::refreshSettingsStep() {
     if (step == 0) { refreshNoiseControl(); return; }
     if (step == 1) { refreshEqualizer(); return; }
     if (step == 2) { refreshDsee(); return; }
+    if (step == 3) { refreshCodec(); return; }
+    if (step == 4) { refreshFirmware(); return; }
     std::string feature;
     try {
-        if (step == 3 && _capabilities.codecInfo) {
-            feature = "codec"; auto value = _protocol->getCodec();
-            if (value.empty()) throw SonyException(SonyErrorCode::InvalidResponse, "Codec not reported");
-            std::lock_guard lock(_stateMutex); _state.codec = value; _markSuccess(feature);
-        } else if (step == 4 && _capabilities.firmwareInfo) {
-            feature = "firmware"; auto value = _protocol->getFirmwareVersion();
-            if (value.empty()) throw SonyException(SonyErrorCode::InvalidResponse, "Firmware not reported");
-            std::lock_guard lock(_stateMutex); _state.firmware = value; _markSuccess(feature);
-        } else if (step == 5 && _capabilities.speakToChat) {
+        if (step == 5 && _capabilities.speakToChat) {
             feature = "speakToChat"; auto value = _protocol->getSpeakToChat();
             std::lock_guard lock(_stateMutex); _state.speakToChat = value; _markSuccess(feature);
         } else if (step == 6 && _capabilities.adaptiveVolume) {
