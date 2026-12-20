@@ -54,9 +54,9 @@ void queryListeningAvailability(
 
 } // namespace
 
-ProtocolV2::ProtocolV2(SonyProtocolSession& session, bool tenBandEqualizer, NoiseControlLayout noiseControlLayout, bool detailedBattery)
+ProtocolV2::ProtocolV2(SonyProtocolSession& session, bool tenBandEqualizer, NoiseControlLayout noiseControlLayout, bool detailedBattery, bool splitBattery)
     : _session(session), _tenBandEqualizer(tenBandEqualizer),
-      _noiseControlLayout(noiseControlLayout), _detailedBattery(detailedBattery),
+      _noiseControlLayout(noiseControlLayout), _detailedBattery(detailedBattery), _splitBattery(splitBattery),
       _bgmInquiredType(_noiseControlLayout == NoiseControlLayout::Wh1000Xm6
                            ? detail::kAudioInquiredBgmErrorCode
                            : detail::kAudioInquiredBgm) {}
@@ -98,8 +98,11 @@ BatteryState ProtocolV2::getBattery() {
         if (ex.code() == SonyErrorCode::Timeout) sawTimeout = true;
     }
 
-    // Over-ear WH-1000XM6 does not expose valid TWS L/R or case battery.
-    if (!_detailedBattery && _noiseControlLayout == NoiseControlLayout::Wh1000Xm6) {
+    // Over-ear models do not expose valid TWS L/R or case battery. A WH-1000XM5
+    // (fw 2.5.1) that is slow to answer above replies to the next two with
+    // 23 09 00 00 09 00 64 64 and 23 0a 00 00 1e, which would be shown as
+    // L 0%, R 9% and case 0%.
+    if (!_splitBattery || (!_detailedBattery && _noiseControlLayout == NoiseControlLayout::Wh1000Xm6)) {
         if (!state.main && sawTimeout) {
             throw SonyException(SonyErrorCode::Timeout, "Timeout waiting for battery response");
         }
@@ -307,6 +310,20 @@ std::string ProtocolV2::getFirmwareVersion() {
         return std::string(resp.payload.begin() + 3, resp.payload.end());
     }
     return "";
+}
+
+int ProtocolV2::getColorCode() {
+    // GET: 04 03 -> RET: 05 03 <series> <color>
+    auto resp = _session.sendAndAwaitResponse(
+        SonyFrame{ .type = DataType::DataMdr, .payload = {0x04, 0x03} },
+        0x05,
+        0x03,
+        std::chrono::milliseconds(1000)
+    );
+    if (resp.payload.size() >= 4) {
+        return resp.payload[3];
+    }
+    throw SonyException(SonyErrorCode::InvalidResponse, "Incomplete color response");
 }
 
 std::string ProtocolV2::getCodec() {

@@ -53,6 +53,9 @@ public:
     void refreshEqualizer();
     void refreshDsee();
     void refreshListeningMode();
+    void refreshCodec();
+    void refreshFirmware();
+    void refreshColor();
     void refreshSettingsStep();
 
     // Control operations

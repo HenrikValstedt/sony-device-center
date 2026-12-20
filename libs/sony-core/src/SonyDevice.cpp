@@ -55,7 +55,7 @@ void SonyDevice::connect(const transport::DeviceAddress& address, std::string_vi
         const auto& c = _capabilities;
         for (const auto& [name, supported] : std::initializer_list<std::pair<std::string, bool>>{
             {"battery",c.battery},{"noiseControl",c.noiseCancelling || c.ambientSound},
-            {"equalizer",c.equalizer},{"dsee",c.dsee},{"codec",c.codecInfo},{"firmware",c.firmwareInfo},
+            {"equalizer",c.equalizer},{"dsee",c.dsee},{"codec",c.codecInfo},{"firmware",c.firmwareInfo},{"color",c.colorInfo},
             {"speakToChat",c.speakToChat},{"adaptiveVolume",c.adaptiveVolume},{"autoPowerOff",c.autoPowerOff},
             {"listeningMode",c.listeningMode}})
             _state.features[name].availability = supported ? "unknown" : "unsupported";
@@ -117,6 +117,8 @@ bool SonyDevice::isUnresponsive() const noexcept {
 bool SonyDevice::hasUnsettledFeatures() const {
     std::lock_guard lock(_stateMutex);
     for (const auto& [name, status] : _state.features) {
+        // Asked once per connection, so polling faster would not settle it.
+        if (name == "color") continue;
         if (status.availability == "unknown" || status.availability == "stale") {
             return true;
         }
@@ -161,7 +163,7 @@ void SonyDevice::_setupSession() {
     } else {
         _protocol = std::make_unique<protocol::ProtocolV2>(*_session, _capabilities.tenBandEqualizer,
                                                            _capabilities.noiseControlLayout,
-            _profile.model == protocol::SonyModel::WF1000XM4);
+            _profile.model == protocol::SonyModel::WF1000XM4, _capabilities.dualBattery);
     }
 
     _session->onNotification([this](const protocol::SonyFrame& frame) {
@@ -203,6 +205,9 @@ void SonyDevice::refreshAll() {
     if (isUnresponsive()) return;
     refreshDsee();
     refreshListeningMode();
+    if (isUnresponsive()) return;
+    // Read here and not while polling, so the GUI shows the right artwork at once.
+    refreshColor();
 }
 
 void SonyDevice::refreshBattery() {
@@ -471,6 +476,47 @@ void SonyDevice::_markError(const std::string& feature, const SonyException& ex)
     }
     status.error = ex.what();
 }
+void SonyDevice::refreshCodec() {
+    if (!_protocol || !_capabilities.codecInfo) return;
+    try {
+        auto value = _protocol->getCodec();
+        if (value.empty()) throw SonyException(SonyErrorCode::InvalidResponse, "Codec not reported");
+        std::lock_guard lock(_stateMutex);
+        _state.codec = value;
+        _markSuccess("codec");
+    } catch (const SonyException& ex) { _markError("codec", ex); }
+    _dispatcher.dispatch(protocol::DeviceStateChanged{snapshot()});
+}
+
+void SonyDevice::refreshFirmware() {
+    if (!_protocol || !_capabilities.firmwareInfo) return;
+    try {
+        auto value = _protocol->getFirmwareVersion();
+        if (value.empty()) throw SonyException(SonyErrorCode::InvalidResponse, "Firmware not reported");
+        std::lock_guard lock(_stateMutex);
+        _state.firmware = value;
+        _markSuccess("firmware");
+    } catch (const SonyException& ex) { _markError("firmware", ex); }
+    _dispatcher.dispatch(protocol::DeviceStateChanged{snapshot()});
+}
+
+void SonyDevice::refreshColor() {
+    if (!_protocol || !_capabilities.colorInfo) return;
+    {
+        // The color never changes, so ask once per connection, answered or not.
+        std::lock_guard lock(_stateMutex);
+        const auto& status = _state.features["color"];
+        if (status.lastSuccessMs || !status.error.empty()) return;
+    }
+    try {
+        const int value = _protocol->getColorCode();
+        std::lock_guard lock(_stateMutex);
+        _state.colorCode = value;
+        _markSuccess("color");
+    } catch (const SonyException& ex) { _markError("color", ex); }
+    _dispatcher.dispatch(protocol::DeviceStateChanged{snapshot()});
+}
+
 void SonyDevice::refreshSettingsStep() {
     if (!_protocol || !isConnected()) return;
     auto featureAvailability = [this](const char* name) {

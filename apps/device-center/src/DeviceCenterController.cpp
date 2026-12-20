@@ -111,12 +111,18 @@ void DeviceCenterController::_applySnapshot(const QByteArray& data) {
     _dsee = s.value("dsee").toBool(); _speakToChat = s.value("speakToChat").toBool();
     _adaptiveVolume = s.value("adaptiveVolume").toBool(); _autoPowerOff = s.value("autoPowerOff").toInt();
     _codec = _connected && valid("codec") ? s.value("codec").toString("Unknown") : "Unknown";
+    _colorCode = s.value("colorCode").toInt(-1);
     emit stateChanged(); emit capabilitiesChanged();
 }
 
 QString DeviceCenterController::deviceName() const { return _deviceName; }
 QString DeviceCenterController::deviceAddress() const { return _deviceAddress; }
 bool DeviceCenterController::isConnected() const { return _connected; }
+bool DeviceCenterController::searching() const {
+    // busy covers a connect the user just asked for; its state arrives later.
+    return !_connected && (_busy || _connectionState == "searching"
+        || _connectionState == "connecting" || _connectionState == "retrying");
+}
 int DeviceCenterController::batteryLevel() const { return _batteryLevel; }
 bool DeviceCenterController::isCharging() const { return _isCharging; }
 QString DeviceCenterController::noiseControlMode() const { return _noiseControlMode; }
@@ -148,7 +154,8 @@ QString DeviceCenterController::heroImagePath() const {
     } else if (lower.contains("wf") && lower.contains("xm3")) {
         return "resources/devices/wf-1000xm3.png";
     } else if (lower.contains("xm6")) {
-        return "resources/devices/wh-1000xm6.png";
+        // 1 is black, confirmed on one headset. Other codes keep the silver image.
+        return _colorCode == 1 ? "resources/devices/wh-1000xm6-black.png" : "resources/devices/wh-1000xm6.png";
     } else if (lower.contains("xm5")) {
         return "resources/devices/wh-1000xm5.png";
     } else if (lower.contains("xm4")) {

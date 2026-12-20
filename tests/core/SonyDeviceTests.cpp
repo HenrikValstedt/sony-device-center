@@ -275,7 +275,7 @@ TEST_CASE("SonyDevice preserves valid state across transient timeouts and stops 
                     reply = {0xe7, 0x01, 0x01};
                 } else if (p[0] == 0x12) {
                     reply = {0x13, 0x02, 0x02};
-                } else if (p[0] == 0x04) {
+                } else if (p[0] == 0x04 && p.size() >= 2 && p[1] == 0x02) {
                     ++firmwareQueries;
                     reply = {0x05, 0x02, 0x05, '3', '.', '1', '.', '5'};
                 } else if (p[0] == 0xf6 && p.size() >= 2) {
