@@ -241,6 +241,31 @@ TEST_CASE("Retry delay doubles and is capped at thirty seconds", "[core][recover
         CHECK(transport->attempts.size() == ++count);
     }
 }
+TEST_CASE("Retry delay starts over when a headset comes back but does not answer yet", "[core][recovery]") {
+    auto now = DeviceService::Clock::time_point{};
+    auto transport = std::make_shared<ReplyTransport>();
+    auto discovery = std::make_shared<FakeDeviceDiscovery>();
+    const std::string address = "11:22:33:44:55:66";
+    discovery->addDevice({"WH-1000XM5", DeviceAddress(address), true, true});
+    transport->failAddress = address;
+    DeviceService service(transport, discovery, [&] { return now; });
+    service.startAutoConnect(address); service.tick();
+    for (int delay : {1,2,4}) { now += std::chrono::seconds(delay); service.tick(); }
+    REQUIRE(transport->attempts.size() == 4);
+
+    transport->failAddress.clear();
+    transport->silentConnections = 2;
+    now += std::chrono::seconds(8); service.tick();
+    REQUIRE(transport->attempts.size() == 5);
+    now += std::chrono::seconds(1); service.tick();
+    CHECK(transport->attempts.size() == 6);
+    CHECK_FALSE(service.isConnected());
+    // It still backs off if the headset stays silent.
+    now += std::chrono::seconds(1); service.tick();
+    CHECK(transport->attempts.size() == 6);
+    now += std::chrono::seconds(1); service.tick();
+    CHECK(service.isConnected());
+}
 TEST_CASE("Structured snapshots are escaped versioned and truthful", "[core][json]") {
     auto transport = std::make_shared<ReplyTransport>();
     auto discovery = std::make_shared<FakeDeviceDiscovery>();
