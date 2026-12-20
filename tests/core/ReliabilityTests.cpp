@@ -149,7 +149,7 @@ TEST_CASE("Codec and firmware can be read without the polling loop", "[core][dev
         CHECK(transport->sentFrames().size() == sent);
     }
 }
-TEST_CASE("WH-1000XM6 color code is read once per connection", "[core][device]") {
+TEST_CASE("Color code is read once per connection", "[core][device]") {
     auto transport = std::make_shared<ReplyTransport>();
     auto discovery = std::make_shared<FakeDeviceDiscovery>();
     DeviceService service(transport, discovery);
@@ -174,6 +174,12 @@ TEST_CASE("WH-1000XM6 color code is read once per connection", "[core][device]")
         CHECK(JsonProtocol::snapshot(service)["colorCode"] == 1);
         CHECK(info().find("Color code: 1\n") != std::string::npos);
     }
+    SECTION("Captured WH-1000XM5 reply (fw 2.5.1)") {
+        transport->colorReply = {0x05, 0x03, 0x30, 0x01};
+        service.connect(address, "WH-1000XM5");
+        CHECK(requests() == 1);
+        CHECK(service.snapshot()->colorCode == 1);
+    }
     SECTION("Short reply") {
         transport->colorReply = {0x05, 0x03, 0x30};
         service.connect(address, "WH-1000XM6");
@@ -192,7 +198,7 @@ TEST_CASE("WH-1000XM6 color code is read once per connection", "[core][device]")
         CHECK_FALSE(service.snapshot()->colorCode.has_value());
     }
     SECTION("Models without a captured reply are not asked") {
-        for (const char* name : {"WH-1000XM5", "WH-1000XM4", "Some Unknown Device"}) {
+        for (const char* name : {"WH-1000XM4", "Some Unknown Device"}) {
             service.connect(address, name);
             service.activeDevice()->refreshColor();
             CHECK(requests() == 0);
