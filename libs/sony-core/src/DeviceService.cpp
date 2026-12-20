@@ -59,7 +59,7 @@ void DeviceService::_connect(const transport::DeviceAddress& address, std::strin
     }
     _device->connect(address, name);
     if (!_device->isConnected()) throw SonyException(SonyErrorCode::Disconnected, "Bluetooth link closed during initialization");
-    _wasConnected = true; _connectionState = "connected"; _lastError.clear(); _retrySeconds = 1;
+    _wasConnected = true; _unanswered = false; _connectionState = "connected"; _lastError.clear(); _retrySeconds = 1;
     _nextSettings = _now() + std::chrono::seconds(5);
     _nextBattery = _now() + std::chrono::seconds(30);
     Logger::info(LogCategory::Device, "Connected to " + std::string(name));
@@ -130,6 +130,7 @@ void DeviceService::tick() {
         Logger::warn(LogCategory::Device, _lastError);
     }
     if (_now() < _nextAttempt) return;
+    bool unanswered = false;
     try {
         auto candidates = discoverDevices();
         if (!_target.empty()) {
@@ -141,11 +142,19 @@ void DeviceService::tick() {
         _connectionState = "searching";
         for (const auto& candidate : candidates) {
             try { _connect(transport::DeviceAddress(candidate.address), candidate.name); return; }
-            catch (const std::exception& ex) { _lastError = ex.what(); if (_device) _device->disconnect(); }
+            catch (const std::exception& ex) {
+                _lastError = ex.what(); if (_device) _device->disconnect();
+                const auto* sonyError = dynamic_cast<const SonyException*>(&ex);
+                if (sonyError && sonyError->code() == SonyErrorCode::Timeout) unanswered = true;
+            }
         }
         if (candidates.empty()) _lastError = "No paired Sony device found";
     } catch (const std::exception& ex) { _lastError = ex.what(); }
     _connectionState = "retrying";
+    // The headset is on but not ready yet. Do not make it wait out the delay
+    // that built up while it was off.
+    if (unanswered && !_unanswered) _retrySeconds = 1;
+    _unanswered = unanswered;
     Logger::warn(LogCategory::Device, _lastError + "; retry in " + std::to_string(_retrySeconds) + "s");
     _nextAttempt = _now() + std::chrono::seconds(_retrySeconds);
     _retrySeconds = std::min(30u, _retrySeconds * 2);

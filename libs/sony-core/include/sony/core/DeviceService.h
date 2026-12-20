@@ -40,6 +40,7 @@ private:
     Now _now;
     bool _automatic{false};
     bool _wasConnected{false};
+    bool _unanswered{false}; // last attempt opened the link but got no reply
     unsigned _retrySeconds{1};
     Clock::time_point _nextAttempt{}, _nextSettings{}, _nextBattery{};
     std::string _target, _selected, _connectionState{"disconnected"}, _lastError;
