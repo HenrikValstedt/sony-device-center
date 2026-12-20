@@ -31,7 +31,7 @@ void printHelp() {
               << "  battery                    Display battery percentage and charging state\n"
               << "  anc on|off                 Enable or disable Active Noise Cancelling\n"
               << "  ambient <1-20>|off         Set Ambient Sound level or turn ambient off\n"
-              << "  eq get                     Display active Equalizer preset and band levels\n"
+              << "  eq [get]                   Display active Equalizer preset and band levels\n"
               << "  eq preset <name>           Set Equalizer preset (bright, bass-boost, vocal, etc.;\n"
               << "                             WH-1000XM6: heavy, clear, hard, soft, game,\n"
               << "                             manual, custom-1, custom-2)\n"
