@@ -315,7 +315,7 @@ TEST_CASE("SonyDevice preserves valid state across transient timeouts and stops 
                     reply = {0xe7, 0x01, 0x01};
                 } else if (p[0] == 0x12) {
                     reply = {0x13, 0x02, 0x02};
-                } else if (p[0] == 0x04) {
+                } else if (p[0] == 0x04 && p.size() >= 2 && p[1] == 0x02) {
                     ++firmwareQueries;
                     reply = {0x05, 0x02, 0x05, '3', '.', '1', '.', '5'};
                 } else if (p[0] == 0xf6 && p.size() >= 2) {
@@ -323,6 +323,12 @@ TEST_CASE("SonyDevice preserves valid state across transient timeouts and stops 
                     else if (p[1] == 0x0a) ++adaptiveVolumeQueries; // ACK only, no F7 0A response
                 } else if (p[0] == 0x26) {
                     reply = {0x27, 0x05, 0x10, 0x00};
+                } else if (p[0] == 0xe6 && p.size() >= 2 && (p[1] == 0x03 || p[1] == 0x09)) {
+                    reply = {0xe7, p[1], 0x01, 0x00}; // Listening Mode (#93): BGM off
+                } else if (p[0] == 0xe6 && p.size() >= 2 && p[1] == 0x04) {
+                    reply = {0xe7, 0x04, 0x01}; // Cinema off
+                } else if (p[0] == 0xe2 && p.size() >= 2) {
+                    reply = {0xe3, p[1], 0x00, 0x00}; // both modes available
                 }
                 if (!reply.empty()) {
                     queueIncoming(FrameCodec::encode(SonyFrame{
@@ -354,7 +360,9 @@ TEST_CASE("SonyDevice preserves valid state across transient timeouts and stops 
         }
     }
     CHECK(transport->firmwareQueries == 1);
-    CHECK(transport->adaptiveVolumeQueries == 2);
+    // xm6-everything: the XM6 profile has no adaptive volume (fork 43c933b), so
+    // it is never polled. The stop-after-two-timeouts path still covers speakToChat/autoPowerOff.
+    CHECK(transport->adaptiveVolumeQueries == 0);
     CHECK(dev.snapshot()->features.at("firmware").availability == "valid");
     CHECK(dev.snapshot()->features.at("adaptiveVolume").availability == "unsupported");
     CHECK_FALSE(dev.hasUnsettledFeatures());

@@ -154,7 +154,7 @@ QString DeviceCenterController::heroImagePath() const {
     } else if (lower.contains("wf") && lower.contains("xm3")) {
         return "resources/devices/wf-1000xm3.png";
     } else if (lower.contains("xm6")) {
-        // 1 is black. Other codes are not known yet and keep the silver image.
+        // 1 is black, confirmed on one headset. Other codes keep the silver image.
         return _colorCode == 1 ? "resources/devices/wh-1000xm6-black.png" : "resources/devices/wh-1000xm6.png";
     } else if (lower.contains("xm5")) {
         return "resources/devices/wh-1000xm5.png";

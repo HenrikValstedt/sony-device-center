@@ -102,7 +102,6 @@ TEST_CASE("Lifecycle reconnects a V2 device that leaves the init handshake unans
     REQUIRE(service.snapshot()->battery.main.has_value());
     CHECK(*service.snapshot()->battery.main == 85);
 }
-
 TEST_CASE("Lifecycle does not call a headset that was turned off", "[core][recovery]") {
     // Calling a WH-1000XM5 while it starts can leave it stuck.
     auto now = DeviceService::Clock::time_point{};
@@ -177,6 +176,9 @@ TEST_CASE("Codec and firmware can be read without the polling loop", "[core][dev
 }
 TEST_CASE("Color code is read once and retried when unanswered", "[core][device]") {
     auto transport = std::make_shared<ReplyTransport>();
+    // Answered, so the polling steps do not wait for them.
+    transport->codecReply = {0x13, 0x02, 0x10};
+    transport->firmwareReply = {0x05, 0x02, 0x05, '3', '.', '1', '.', '5'};
     auto discovery = std::make_shared<FakeDeviceDiscovery>();
     DeviceService service(transport, discovery);
     const DeviceAddress address("11:22:33:44:55:66");
@@ -454,6 +456,31 @@ TEST_CASE("Auto-connect rejects silent device and ACKed unanswered queries stay 
         CHECK(transport->sentFrames().size() == sentAfterCmd);
         CHECK(sentAfterCmd > sentBefore);
     }
+}
+TEST_CASE("Retry delay starts over when a headset comes back but does not answer yet", "[core][recovery]") {
+    auto now = DeviceService::Clock::time_point{};
+    auto transport = std::make_shared<ReplyTransport>();
+    auto discovery = std::make_shared<FakeDeviceDiscovery>();
+    const std::string address = "11:22:33:44:55:66";
+    discovery->addDevice({"WH-1000XM5", DeviceAddress(address), true, true});
+    transport->failAddress = address;
+    DeviceService service(transport, discovery, [&] { return now; });
+    service.startAutoConnect(address); service.tick();
+    for (int delay : {1,2,4}) { now += std::chrono::seconds(delay); service.tick(); }
+    REQUIRE(transport->attempts.size() == 4);
+
+    transport->failAddress.clear();
+    transport->silentConnections = 2;
+    now += std::chrono::seconds(8); service.tick();
+    REQUIRE(transport->attempts.size() == 5);
+    now += std::chrono::seconds(1); service.tick();
+    CHECK(transport->attempts.size() == 6);
+    CHECK_FALSE(service.isConnected());
+    // It still backs off if the headset stays silent.
+    now += std::chrono::seconds(1); service.tick();
+    CHECK(transport->attempts.size() == 6);
+    now += std::chrono::seconds(1); service.tick();
+    CHECK(service.isConnected());
 }
 TEST_CASE("Structured snapshots are escaped versioned and truthful", "[core][json]") {
     auto transport = std::make_shared<ReplyTransport>();

@@ -109,6 +109,11 @@ BatteryState ProtocolV2::getBattery() {
         return state;
     }
 
+    // A WH-1000XM5 (fw 2.5.1) that is slow to answer above replies to the next
+    // two with 23 09 00 00 09 00 64 64 and 23 0a 00 00 1e, which would be shown
+    // as L 0%, R 9% and case 0%.
+    if (!_splitBattery) return state;
+
     // 2. Dual L/R battery for TWS earbuds: GET 22 09 -> RET 23 09 <Llvl> <Lchg> <Rlvl> <Rchg>
     try {
         auto resp = _session.sendAndAwaitResponse(

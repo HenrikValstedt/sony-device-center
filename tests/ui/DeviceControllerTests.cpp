@@ -117,24 +117,6 @@ private slots:
         QCOMPARE(controller.property("tenBandEqualizer"), QVariant(tenBand));
         QCOMPARE(controller.hasClearBass(), !tenBand);
     }
-    void searchingUntilConnectedOrManuallyDisconnected() {
-        auto transport = std::make_shared<ReplyTransport>();
-        auto discovery = std::make_shared<transport::FakeDeviceDiscovery>();
-        auto service = std::make_shared<core::DeviceService>(transport, discovery);
-        service->startAutoConnect();
-        DeviceCenterController controller(nullptr, service);
-        QVERIFY(controller.searching());
-        // Nothing paired: the service keeps retrying, so this is still a search.
-        QTRY_COMPARE_WITH_TIMEOUT(controller.connectionState(), QString("retrying"), 3000);
-        QVERIFY(controller.searching());
-        discovery->setDevices({{"WH-1000XM6", transport::DeviceAddress("11:22:33:44:55:66"), true, true}});
-        QTRY_VERIFY_WITH_TIMEOUT(controller.isConnected(), 8000);
-        QVERIFY(!controller.searching());
-        controller.disconnectDevice();
-        QTRY_COMPARE_WITH_TIMEOUT(controller.connectionState(), QString("manually_disconnected"), 3000);
-        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 2000);
-        QVERIFY(!controller.searching());
-    }
     void heroImageFollowsColorCode_data() {
         QTest::addColumn<QString>("model");
         QTest::addColumn<int>("code"); // -1: the headset doesn't answer
@@ -157,6 +139,24 @@ private slots:
         controller.disconnectDevice();
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 2000);
         QCOMPARE(controller.heroImagePath(), "resources/devices/" + image);
+    }
+    void searchingUntilConnectedOrManuallyDisconnected() {
+        auto transport = std::make_shared<ReplyTransport>();
+        auto discovery = std::make_shared<transport::FakeDeviceDiscovery>();
+        auto service = std::make_shared<core::DeviceService>(transport, discovery);
+        service->startAutoConnect();
+        DeviceCenterController controller(nullptr, service);
+        QVERIFY(controller.searching());
+        // Nothing paired: the service keeps retrying, so this is still a search.
+        QTRY_COMPARE_WITH_TIMEOUT(controller.connectionState(), QString("retrying"), 3000);
+        QVERIFY(controller.searching());
+        discovery->setDevices({{"WH-1000XM6", transport::DeviceAddress("11:22:33:44:55:66"), true, true}});
+        QTRY_VERIFY_WITH_TIMEOUT(controller.isConnected(), 8000);
+        QVERIFY(!controller.searching());
+        controller.disconnectDevice();
+        QTRY_COMPARE_WITH_TIMEOUT(controller.connectionState(), QString("manually_disconnected"), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 2000);
+        QVERIFY(!controller.searching());
     }
     void failedActionPreservesConfirmedValue() {
         auto transport = std::make_shared<ReplyTransport>();

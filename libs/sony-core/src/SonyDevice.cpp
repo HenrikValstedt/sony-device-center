@@ -51,7 +51,7 @@ void SonyDevice::connect(const transport::DeviceAddress& address, std::string_vi
 
     {
         std::lock_guard lock(_stateMutex);
-        _state = {}; _refreshStep = 3; _consecutiveErrors.clear();
+        _state = {}; _refreshStep = 3; _colorAttempts = 0; _consecutiveErrors.clear();
         const auto& c = _capabilities;
         for (const auto& [name, supported] : std::initializer_list<std::pair<std::string, bool>>{
             {"battery",c.battery},{"noiseControl",c.noiseCancelling || c.ambientSound},
@@ -72,7 +72,9 @@ void SonyDevice::connect(const transport::DeviceAddress& address, std::string_vi
             // connect and let the caller retry on a fresh connection (#11).
             Logger::warn(LogCategory::Device, "Device init handshake failed: " + std::string(ex.what()));
             if (_session) _session->disconnect();
-            throw SonyException(SonyErrorCode::Timeout, "Device did not respond during initialization");
+            if (ex.code() == SonyErrorCode::Timeout)
+                throw SonyException(SonyErrorCode::Timeout, "Device did not respond during initialization");
+            throw;
         }
     }
 
@@ -117,8 +119,8 @@ bool SonyDevice::isUnresponsive() const noexcept {
 bool SonyDevice::hasUnsettledFeatures() const {
     std::lock_guard lock(_stateMutex);
     for (const auto& [name, status] : _state.features) {
-        // Asked once per connection, so polling faster would not settle it.
-        if (name == "color") continue;
+        // Asked at most three times per connection, see refreshColor().
+        if (name == "color" && _colorAttempts >= 3) continue;
         if (status.availability == "unknown" || status.availability == "stale") {
             return true;
         }
@@ -335,9 +337,17 @@ void SonyDevice::setAmbient(int level, bool focusOnVoice) {
     setNoiseControl(nc);
 }
 
+void SonyDevice::_requireEqualizerCodec() {
+    // XM3 ACKs EQ writes over LDAC but does not apply them; SBC is verified.
+    if (_profile.model == protocol::SonyModel::WH1000XM3 && _protocol->getCodec() != "SBC")
+        throw SonyException(SonyErrorCode::Unsupported,
+            "WH-1000XM3 equalizer requires SBC. Select the SBC Bluetooth audio profile and retry.");
+}
+
 void SonyDevice::setEqualizerPreset(int preset) {
     if (preset < 0 || preset > 255) return;
     if (!_protocol) return;
+    _requireEqualizerCodec();
     _protocol->setEqualizerPreset(preset);
     {
         std::lock_guard lock(_stateMutex);
@@ -350,6 +360,7 @@ void SonyDevice::setEqualizerPreset(int preset) {
 
 void SonyDevice::setEqualizerCustom(int clearBass, const std::vector<int>& bands) {
     if (!_protocol) return;
+    _requireEqualizerCodec();
     _protocol->setEqualizerCustom(clearBass, bands);
     {
         std::lock_guard lock(_stateMutex);
@@ -375,6 +386,8 @@ void SonyDevice::setDsee(bool enabled) {
 
 void SonyDevice::setAutoPowerOff(int index) {
     if (!_protocol) return;
+    if (_profile.model == protocol::SonyModel::WH1000XM3 && index == 5)
+        throw SonyException(SonyErrorCode::Unsupported, "WH-1000XM3 has no wearing sensor; select an idle timer instead.");
     if (!protocol::autoPowerOffIndexSupported(_capabilities, index))
         throw SonyException(SonyErrorCode::Unsupported,
                             "Auto power off value " + std::to_string(index) + " is not supported by this device" +
@@ -503,10 +516,11 @@ void SonyDevice::refreshFirmware() {
 void SonyDevice::refreshColor() {
     if (!_protocol || !_capabilities.colorInfo) return;
     {
-        // The color never changes, so ask once per connection, answered or not.
+        // The color never changes, so one answer per connection is enough. A
+        // headset that has just connected can miss the first request.
         std::lock_guard lock(_stateMutex);
-        const auto& status = _state.features["color"];
-        if (status.lastSuccessMs || !status.error.empty()) return;
+        if (_state.colorCode || _colorAttempts >= 3) return;
+        ++_colorAttempts;
     }
     try {
         const int value = _protocol->getColorCode();
@@ -529,9 +543,14 @@ void SonyDevice::refreshSettingsStep() {
     };
 
     // Execute at most one inquiry per call, advancing past disabled or static slots.
-    // Step 8 is the Listening Mode refresh (PR #93).
-    for (unsigned attempt = 0; attempt < 9; ++attempt) {
-        const auto step = _refreshStep++ % 9;
+    // Step 8 is the Listening Mode refresh (PR #93), step 9 the headset color.
+    for (unsigned attempt = 0; attempt < 10; ++attempt) {
+        const auto step = _refreshStep++ % 10;
+        if (step == 9) {
+            if (!_capabilities.colorInfo || featureAvailability("color") == "valid" || _colorAttempts >= 3) continue;
+            refreshColor();
+            return;
+        }
         if (step == 0) {
             if (_capabilities.noiseCancelling || _capabilities.ambientSound) {
                 refreshNoiseControl();

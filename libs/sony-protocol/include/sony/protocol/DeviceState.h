@@ -26,8 +26,8 @@ struct DeviceState {
 
     std::string firmware;
     std::string codec;
-    // Raw code as reported. Only 1 (black) has been seen, on a WH-1000XM5 and a
-    // WH-1000XM6, so there is no table of color names yet.
+    // Raw code as reported. Only 1 has been seen (WH-1000XM6), so there is no
+    // table of color names yet.
     std::optional<int> colorCode;
 
     int autoPowerOff{0};
