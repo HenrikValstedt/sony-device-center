@@ -1,6 +1,7 @@
 #include "sony/protocol/ProtocolV2.h"
 #include "ProtocolHelpers.h"
 #include "NoiseControlCodec.h"
+#include "ListeningModeCodec.h"
 #include <algorithm>
 
 namespace sony::protocol {
@@ -25,11 +26,40 @@ int apoIndexFromCode(uint8_t c0, uint8_t c1) {
     return 0;
 }
 
+void queryListeningAvailability(
+    SonyProtocolSession& session,
+    uint8_t inquiredType,
+    bool& available,
+    std::string& reason,
+    bool decodeErrorReason) {
+    try {
+        auto statusResp = session.sendAndAwaitResponse(
+            SonyFrame{ .type = DataType::DataMdr, .payload = {0xe2, inquiredType} },
+            0xe3,
+            inquiredType,
+            std::chrono::milliseconds(2000)
+        );
+        if (statusResp.payload.size() >= 3 && statusResp.payload[1] == inquiredType) {
+            available = (statusResp.payload[2] == detail::kAudioStatusEnable);
+            reason = (available || !decodeErrorReason)
+                ? std::string{}
+                : detail::decodeStatusErrorReason(statusResp.payload);
+        }
+    } catch (const SonyException& ex) {
+        if (ex.code() == SonyErrorCode::Disconnected) {
+            throw;
+        }
+    }
+}
+
 } // namespace
 
 ProtocolV2::ProtocolV2(SonyProtocolSession& session, bool tenBandEqualizer, NoiseControlLayout noiseControlLayout, bool detailedBattery, bool splitBattery)
     : _session(session), _tenBandEqualizer(tenBandEqualizer),
-      _noiseControlLayout(noiseControlLayout), _detailedBattery(detailedBattery), _splitBattery(splitBattery) {}
+      _noiseControlLayout(noiseControlLayout), _detailedBattery(detailedBattery), _splitBattery(splitBattery),
+      _bgmInquiredType(_noiseControlLayout == NoiseControlLayout::Wh1000Xm6
+                           ? detail::kAudioInquiredBgmErrorCode
+                           : detail::kAudioInquiredBgm) {}
 
 void ProtocolV2::initDevice() {
     // V2 handshake init: 0x00 0x00 -> RET 0x01
@@ -42,13 +72,14 @@ void ProtocolV2::initDevice() {
         SonyFrame{ .type = DataType::DataMdr, .payload = {0x00, 0x00} },
         0x01,
         -1,
-        std::chrono::milliseconds(1000)
+        std::chrono::milliseconds(2500)
     );
 }
 
 BatteryState ProtocolV2::getBattery() {
     // V2 battery request uses opcode 0x22
     BatteryState state;
+    bool sawTimeout = false;
 
     // 1. Single battery (over-ear / main): GET 22 00 -> RET 23 00 <level> <charging>
     try {
@@ -56,19 +87,27 @@ BatteryState ProtocolV2::getBattery() {
             SonyFrame{ .type = DataType::DataMdr, .payload = {0x22, 0x00} },
             0x23,
             0x00,
-            std::chrono::milliseconds(1000)
+            std::chrono::milliseconds(2000)
         );
         if (resp.payload.size() >= 4) {
             state.main = static_cast<int>(resp.payload[2]);
             state.charging = (resp.payload[3] == 1);
             if (!_detailedBattery) return state;
         }
-    } catch (const SonyException&) {}
+    } catch (const SonyException& ex) {
+        if (ex.code() == SonyErrorCode::Timeout) sawTimeout = true;
+    }
 
-    // A WH-1000XM5 (fw 2.5.1) that is slow to answer above replies to the next
-    // two with 23 09 00 00 09 00 64 64 and 23 0a 00 00 1e, which would be shown
-    // as L 0%, R 9% and case 0%.
-    if (!_splitBattery) return state;
+    // Over-ear models do not expose valid TWS L/R or case battery. A WH-1000XM5
+    // (fw 2.5.1) that is slow to answer above replies to the next two with
+    // 23 09 00 00 09 00 64 64 and 23 0a 00 00 1e, which would be shown as
+    // L 0%, R 9% and case 0%.
+    if (!_splitBattery || (!_detailedBattery && _noiseControlLayout == NoiseControlLayout::Wh1000Xm6)) {
+        if (!state.main && sawTimeout) {
+            throw SonyException(SonyErrorCode::Timeout, "Timeout waiting for battery response");
+        }
+        return state;
+    }
 
     // 2. Dual L/R battery for TWS earbuds: GET 22 09 -> RET 23 09 <Llvl> <Lchg> <Rlvl> <Rchg>
     try {
@@ -76,7 +115,7 @@ BatteryState ProtocolV2::getBattery() {
             SonyFrame{ .type = DataType::DataMdr, .payload = {0x22, 0x09} },
             0x23,
             0x09,
-            std::chrono::milliseconds(1000)
+            std::chrono::milliseconds(2000)
         );
         if (resp.payload.size() >= 6) {
             state.left = static_cast<int>(resp.payload[2]);
@@ -84,7 +123,9 @@ BatteryState ProtocolV2::getBattery() {
             state.main = std::min(*state.left, *state.right);
             state.charging = (resp.payload[3] == 1 || resp.payload[5] == 1);
         }
-    } catch (const SonyException&) {}
+    } catch (const SonyException& ex) {
+        if (ex.code() == SonyErrorCode::Timeout) sawTimeout = true;
+    }
 
     // 3. Case battery for TWS earbuds: GET 22 0a -> RET 23 0a <level> <chg>
     try {
@@ -92,12 +133,18 @@ BatteryState ProtocolV2::getBattery() {
             SonyFrame{ .type = DataType::DataMdr, .payload = {0x22, 0x0a} },
             0x23,
             0x0a,
-            std::chrono::milliseconds(1000)
+            std::chrono::milliseconds(2000)
         );
         if (resp.payload.size() >= 4) {
             state.caseBattery = static_cast<int>(resp.payload[2]);
         }
-    } catch (const SonyException&) {}
+    } catch (const SonyException& ex) {
+        if (ex.code() == SonyErrorCode::Timeout) sawTimeout = true;
+    }
+
+    if (!state.main && !state.left && !state.right && !state.caseBattery && sawTimeout) {
+        throw SonyException(SonyErrorCode::Timeout, "Timeout waiting for battery response");
+    }
 
     return state;
 }
@@ -106,7 +153,7 @@ SonyFrame ProtocolV2::_queryNoiseControl() {
     const auto inquired = static_cast<uint8_t>(_noiseControlLayout);
     auto resp = _session.sendAndAwaitResponse(
         SonyFrame{ .type = DataType::DataMdr, .payload = {0x66, inquired} },
-        0x67, inquired, std::chrono::milliseconds(1000));
+        0x67, inquired, std::chrono::milliseconds(2000));
     if (!detail::decodeNoiseControl(resp.payload))
         throw SonyException(SonyErrorCode::InvalidResponse, "Malformed noise-control response");
     return resp;
@@ -157,7 +204,7 @@ EqualizerState ProtocolV2::getEqualizer() {
         SonyFrame{ .type = DataType::DataMdr, .payload = {0x56, inquired} },
         0x57,
         -1,
-        std::chrono::milliseconds(1000)
+        std::chrono::milliseconds(2000)
     );
 
     if (resp.payload.size() < 4 || resp.payload[1] != inquired)
@@ -233,7 +280,7 @@ bool ProtocolV2::getDsee() {
         SonyFrame{ .type = DataType::DataMdr, .payload = {0xe6, 0x01} },
         0xe7,
         0x01,
-        std::chrono::milliseconds(1000)
+        std::chrono::milliseconds(2000)
     );
     if (resp.payload.size() >= 3) {
         return resp.payload[2] != 0;
@@ -257,7 +304,7 @@ std::string ProtocolV2::getFirmwareVersion() {
         SonyFrame{ .type = DataType::DataMdr, .payload = {0x04, 0x02} },
         0x05,
         -1,
-        std::chrono::milliseconds(1000)
+        std::chrono::milliseconds(2000)
     );
     if (resp.payload.size() > 3) {
         return std::string(resp.payload.begin() + 3, resp.payload.end());
@@ -285,7 +332,7 @@ std::string ProtocolV2::getCodec() {
         SonyFrame{ .type = DataType::DataMdr, .payload = {0x12, 0x02} },
         0x13,
         -1,
-        std::chrono::milliseconds(1000)
+        std::chrono::milliseconds(2000)
     );
     if (resp.payload.size() >= 3) {
         return codecName(resp.payload[2]);
@@ -299,7 +346,7 @@ int ProtocolV2::getAutoPowerOff() {
         SonyFrame{ .type = DataType::DataMdr, .payload = {0x26, 0x05} },
         0x27,
         -1,
-        std::chrono::milliseconds(1000)
+        std::chrono::milliseconds(2000)
     );
     if (resp.payload.size() >= 4) {
         return apoIndexFromCode(resp.payload[2], resp.payload[3]);
@@ -327,7 +374,7 @@ bool ProtocolV2::getSpeakToChat() {
         SonyFrame{ .type = DataType::DataMdr, .payload = {0xf6, 0x0c} },
         0xf7,
         0x0c,
-        std::chrono::milliseconds(1000)
+        std::chrono::milliseconds(2000)
     );
     if (resp.payload.size() >= 3) {
         return resp.payload[2] == 0;
@@ -352,7 +399,7 @@ bool ProtocolV2::getAdaptiveVolume() {
         SonyFrame{ .type = DataType::DataMdr, .payload = {0xf6, 0x0a} },
         0xf7,
         0x0a,
-        std::chrono::milliseconds(1000)
+        std::chrono::milliseconds(1200)
     );
     if (resp.payload.size() >= 3) {
         return resp.payload[2] == 0;
@@ -368,6 +415,161 @@ void ProtocolV2::setAdaptiveVolume(bool enabled) {
         static_cast<uint8_t>(enabled ? 0x00 : 0x01)
     };
     _session.send(SonyFrame{ .type = DataType::DataMdr, .payload = std::move(payload) });
+}
+
+ListeningModeState ProtocolV2::getListeningMode() {
+    // Query BGM param: E6 <03|09> -> RET E7 <03|09> <onOff (0=ON,1=OFF)> <roomSize>
+    SonyFrame bgmResp;
+    try {
+        bgmResp = _session.sendAndAwaitResponse(
+            SonyFrame{ .type = DataType::DataMdr, .payload = {0xe6, _bgmInquiredType} },
+            0xe7,
+            _bgmInquiredType,
+            std::chrono::milliseconds(2000)
+        );
+    } catch (const SonyException& ex) {
+        if (!_bgmInquiredTypeLocked && ex.code() == SonyErrorCode::Timeout) {
+            const uint8_t altType = (_bgmInquiredType == detail::kAudioInquiredBgm)
+                ? detail::kAudioInquiredBgmErrorCode
+                : detail::kAudioInquiredBgm;
+            bgmResp = _session.sendAndAwaitResponse(
+                SonyFrame{ .type = DataType::DataMdr, .payload = {0xe6, altType} },
+                0xe7,
+                altType,
+                std::chrono::milliseconds(2000)
+            );
+            _bgmInquiredType = altType;
+        } else {
+            throw;
+        }
+    }
+    _bgmInquiredTypeLocked = true;
+
+    if (bgmResp.payload.size() < 4 || bgmResp.payload[1] != _bgmInquiredType) {
+        throw SonyException(SonyErrorCode::InvalidResponse, "Incomplete listening mode response");
+    }
+    const bool bgmOn = (bgmResp.payload[2] == detail::kAudioValueOn);
+    const auto roomSize = detail::decodeRoomSize(bgmResp.payload[3]);
+
+    // Query Cinema param: E6 04 -> RET E7 04 <onOff (0=ON,1=OFF)>
+    auto cinemaResp = _session.sendAndAwaitResponse(
+        SonyFrame{ .type = DataType::DataMdr, .payload = {0xe6, detail::kAudioInquiredCinema} },
+        0xe7,
+        detail::kAudioInquiredCinema,
+        std::chrono::milliseconds(2000)
+    );
+    if (cinemaResp.payload.size() < 3 || cinemaResp.payload[1] != detail::kAudioInquiredCinema) {
+        throw SonyException(SonyErrorCode::InvalidResponse, "Incomplete cinema listening mode response");
+    }
+    const bool cinemaOn = (cinemaResp.payload[2] == detail::kAudioValueOn);
+
+    // Best-effort availability queries: E2 <type> -> RET E3 <type> <0=ENABLE,1=DISABLE> [errCount err...]
+    bool bgmAvailable = _lastBgmAvailable;
+    std::string bgmReason = _lastBgmUnavailableReason;
+    queryListeningAvailability(_session, _bgmInquiredType, bgmAvailable, bgmReason, true);
+
+    bool cinemaAvailable = _lastCinemaAvailable;
+    std::string cinemaReason = _lastCinemaUnavailableReason;
+    queryListeningAvailability(_session, detail::kAudioInquiredCinema, cinemaAvailable, cinemaReason, false);
+
+    ListeningModeState state;
+    state.mode = cinemaOn ? ListeningMode::Cinema
+               : bgmOn    ? ListeningMode::BackgroundMusic
+                          : ListeningMode::Standard;
+    state.roomSize = roomSize;
+    state.bgmAvailable = bgmAvailable;
+    state.cinemaAvailable = cinemaAvailable;
+    state.bgmUnavailableReason = bgmReason;
+    state.cinemaUnavailableReason = cinemaReason;
+
+    _listeningStateKnown = true;
+    _lastBgmOn = bgmOn;
+    _lastCinemaOn = cinemaOn;
+    _lastRoomSize = roomSize;
+    _lastBgmAvailable = bgmAvailable;
+    _lastCinemaAvailable = cinemaAvailable;
+    _lastBgmUnavailableReason = std::move(bgmReason);
+    _lastCinemaUnavailableReason = std::move(cinemaReason);
+    return state;
+}
+
+void ProtocolV2::setListeningMode(const ListeningModeState& target) {
+    if (!_listeningStateKnown) {
+        (void)getListeningMode();
+    }
+
+    if (target.mode == ListeningMode::BackgroundMusic) {
+        if (_lastBgmOn) {
+            if (_lastRoomSize == target.roomSize) {
+                return;
+            }
+        } else {
+            // Re-check device availability before enabling BGM: WH-1000XM6 firmware
+            // crashes and reboots if forced on while blocked (SonyHeadphonesClient #76).
+            queryListeningAvailability(_session, _bgmInquiredType, _lastBgmAvailable, _lastBgmUnavailableReason, true);
+            if (!_lastBgmAvailable) {
+                throw SonyException(
+                    SonyErrorCode::Unsupported,
+                    detail::listeningModeUnavailableMessage(ListeningMode::BackgroundMusic, _lastBgmUnavailableReason));
+            }
+        }
+    } else if (target.mode == ListeningMode::Cinema) {
+        if (_lastCinemaOn) {
+            return;
+        }
+        queryListeningAvailability(_session, detail::kAudioInquiredCinema, _lastCinemaAvailable, _lastCinemaUnavailableReason, false);
+        if (!_lastCinemaAvailable) {
+            throw SonyException(
+                SonyErrorCode::Unsupported,
+                detail::listeningModeUnavailableMessage(ListeningMode::Cinema, _lastCinemaUnavailableReason));
+        }
+    }
+
+    // Only turn OFF the non-standard mode that is currently active.
+    if (target.mode != ListeningMode::BackgroundMusic && _lastBgmOn) {
+        _session.send(SonyFrame{
+            .type = DataType::DataMdr,
+            .payload = {0xe8, _bgmInquiredType, detail::kAudioValueOff, detail::encodeRoomSize(_lastRoomSize)}
+        });
+        _lastBgmOn = false;
+    }
+    if (target.mode != ListeningMode::Cinema && _lastCinemaOn) {
+        _session.send(SonyFrame{
+            .type = DataType::DataMdr,
+            .payload = {0xe8, detail::kAudioInquiredCinema, detail::kAudioValueOff}
+        });
+        _lastCinemaOn = false;
+    }
+
+    if (target.mode == ListeningMode::BackgroundMusic) {
+        if (!_lastBgmOn || _lastRoomSize != target.roomSize) {
+            _session.send(SonyFrame{
+                .type = DataType::DataMdr,
+                .payload = {0xe8, _bgmInquiredType, detail::kAudioValueOn, detail::encodeRoomSize(target.roomSize)}
+            });
+            _lastBgmOn = true;
+            _lastRoomSize = target.roomSize;
+        }
+    } else if (target.mode == ListeningMode::Cinema) {
+        if (!_lastCinemaOn) {
+            _session.send(SonyFrame{
+                .type = DataType::DataMdr,
+                .payload = {0xe8, detail::kAudioInquiredCinema, detail::kAudioValueOn}
+            });
+            _lastCinemaOn = true;
+        }
+    }
+}
+
+void ProtocolV2::syncListeningModeState(const ListeningModeState& state) {
+    _listeningStateKnown = true;
+    _lastBgmOn = (state.mode == ListeningMode::BackgroundMusic);
+    _lastCinemaOn = (state.mode == ListeningMode::Cinema);
+    _lastRoomSize = state.roomSize;
+    _lastBgmAvailable = state.bgmAvailable;
+    _lastCinemaAvailable = state.cinemaAvailable;
+    _lastBgmUnavailableReason = state.bgmUnavailableReason;
+    _lastCinemaUnavailableReason = state.cinemaUnavailableReason;
 }
 
 } // namespace sony::protocol

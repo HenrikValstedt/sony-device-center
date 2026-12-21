@@ -7,6 +7,8 @@
 #include "sony/protocol/SonyProtocolSession.h"
 #include "sony/transport/ITransport.h"
 
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -30,6 +32,9 @@ public:
     void disconnect() noexcept;
 
     [[nodiscard]] bool isConnected() const noexcept;
+    [[nodiscard]] uint32_t consecutiveNoAckTimeouts() const noexcept;
+    [[nodiscard]] bool isUnresponsive() const noexcept;
+    [[nodiscard]] bool hasUnsettledFeatures() const;
     [[nodiscard]] SonyProtocolVersion protocolVersion() const noexcept;
     [[nodiscard]] const std::string& name() const noexcept;
 
@@ -47,6 +52,7 @@ public:
     void refreshNoiseControl();
     void refreshEqualizer();
     void refreshDsee();
+    void refreshListeningMode();
     void refreshCodec();
     void refreshFirmware();
     void refreshColor();
@@ -62,14 +68,14 @@ public:
     void setAutoPowerOff(int index);
     void setSpeakToChat(bool enabled);
     void setAdaptiveVolume(bool enabled);
+    void setListeningMode(protocol::ListeningMode mode, protocol::BackgroundMusicRoomSize roomSize);
 
 private:
     unsigned _refreshStep{0};
-    unsigned _colorAttempts{0};
+    std::map<std::string, unsigned> _consecutiveErrors;
     void _markSuccess(const std::string& feature);
     void _markError(const std::string& feature, const SonyException& ex);
     void _setupSession();
-    void _requireEqualizerCodec();
     void _onNotification(const protocol::SonyFrame& frame);
 
     std::shared_ptr<transport::ITransport> _transport;

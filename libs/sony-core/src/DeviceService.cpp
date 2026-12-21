@@ -39,7 +39,7 @@ std::vector<DiscoveredDevice> DeviceService::discoverDevices() {
 
 void DeviceService::connect(const transport::DeviceAddress& address, std::string_view name) {
     std::lock_guard lock(_mutex);
-    _target = address.str(); _onlyTarget = false; _automatic = true; _lostLink = false; _retrySeconds = 1;
+    _target = address.str(); _onlyTarget = false; _automatic = true; _retrySeconds = 1;
     try { _connect(address, name); }
     catch (const std::exception& ex) {
         _wasConnected = false;
@@ -59,9 +59,16 @@ void DeviceService::_connect(const transport::DeviceAddress& address, std::strin
     }
     _device->connect(address, name);
     if (!_device->isConnected()) throw SonyException(SonyErrorCode::Disconnected, "Bluetooth link closed during initialization");
-    _wasConnected = true; _lostLink = false; _connectionState = "connected"; _lastError.clear(); _retrySeconds = 1;
-    _nextSettings = _now() + std::chrono::seconds(5);
-    _nextBattery = _now() + std::chrono::seconds(30);
+    _wasConnected = true; _unanswered = false; _connectionState = "connected"; _lastError.clear(); _retrySeconds = 1;
+    const auto snap = _device->snapshot();
+    auto settled = [&snap](const char* name) {
+        auto it = snap->features.find(name);
+        return it == snap->features.end() || it->second.availability == "valid" || it->second.availability == "unsupported";
+    };
+    _nextSettings = _now() + (_device->hasUnsettledFeatures()
+                                  ? std::chrono::milliseconds(500)
+                                  : std::chrono::seconds(15));
+    _nextBattery = _now() + std::chrono::seconds(settled("battery") ? 30 : 5);
     Logger::info(LogCategory::Device, "Connected to " + std::string(name));
 }
 
@@ -77,6 +84,18 @@ void DeviceService::cancelPending() noexcept {
     // Do not acquire the service mutex: tick/connect may hold it while waiting
     // for exactly the native operation being cancelled. Transport is immutable.
     if (_transport) _transport->cancelPending();
+}
+
+void DeviceService::deferMaintenance() noexcept {
+    try {
+        std::lock_guard lock(_mutex);
+        if (!isConnected() || !_device || _device->isUnresponsive()) {
+            return;
+        }
+        const auto deferUntil = _now() + std::chrono::seconds(5);
+        _nextSettings = std::max(_nextSettings, deferUntil);
+        _nextBattery = std::max(_nextBattery, deferUntil);
+    } catch (...) {}
 }
 
 bool DeviceService::isConnected() const noexcept {
@@ -99,7 +118,7 @@ protocol::DeviceStateSnapshot DeviceService::snapshot() const {
 
 void DeviceService::startAutoConnect(std::string address) {
     std::lock_guard lock(_mutex);
-    _target = std::move(address); _onlyTarget = !_target.empty(); _automatic = true; _lostLink = false; _retrySeconds = 1;
+    _target = std::move(address); _onlyTarget = !_target.empty(); _automatic = true; _retrySeconds = 1;
     _nextAttempt = _now(); _connectionState = "searching";
 }
 std::string DeviceService::connectionState() const {
@@ -108,6 +127,33 @@ std::string DeviceService::connectionState() const {
 }
 std::string DeviceService::selectedAddress() const { std::lock_guard lock(_mutex); return _selected; }
 std::string DeviceService::lastError() const { std::lock_guard lock(_mutex); return _lastError; }
+bool DeviceService::_recoverIfUnresponsive() {
+    if (!_device || !_device->isUnresponsive() || !_automatic) {
+        return false;
+    }
+    bool hadResponse = false;
+    const auto snap = _device->snapshot();
+    for (const auto& [name, status] : snap->features) {
+        if (status.lastSuccessMs > 0) {
+            hadResponse = true;
+            break;
+        }
+    }
+    _wasConnected = false;
+    _device->disconnect();
+    _lastError = "Bluetooth connection lost; reconnecting";
+    _connectionState = "retrying";
+    Logger::warn(LogCategory::Device, "Bluetooth link unresponsive (no ACK); reconnecting");
+    if (hadResponse) {
+        _retrySeconds = 1;
+        _nextAttempt = _now();
+    } else {
+        _nextAttempt = _now() + std::chrono::seconds(_retrySeconds);
+        _retrySeconds = std::min(30u, _retrySeconds * 2);
+    }
+    return true;
+}
+
 std::vector<DiscoveredDevice> DeviceService::_candidates() {
     auto candidates = discoverDevices();
     if (_target.empty()) return candidates;
@@ -140,20 +186,42 @@ bool DeviceService::_scan(const std::vector<DiscoveredDevice>& candidates) {
 void DeviceService::tick() {
     std::lock_guard lock(_mutex);
     if (isConnected()) {
-        if (_now() >= _nextSettings) {
+        if (_recoverIfUnresponsive()) {
+            return;
+        }
+        const auto now = _now();
+        if (_device->consecutiveNoAckTimeouts() > 0) {
+            _nextSettings = std::min(_nextSettings, now + std::chrono::seconds(2));
+        }
+        if (now >= _nextSettings) {
             // One inquiry per tick keeps maintenance from monopolizing requests.
             _device->refreshSettingsStep();
-            _nextSettings = _now() + std::chrono::milliseconds(500);
+            if (_recoverIfUnresponsive()) {
+                return;
+            }
+            const auto after = _now();
+            const auto interval = (_device->consecutiveNoAckTimeouts() > 0)
+                ? std::chrono::milliseconds(2000)
+                : (_device->hasUnsettledFeatures()
+                       ? std::chrono::milliseconds(500)
+                       : std::chrono::milliseconds(15000));
+            _nextSettings = after + interval;
         }
         if (_now() >= _nextBattery) {
-            _device->refreshBattery(); _nextBattery = _now() + std::chrono::seconds(30);
+            _device->refreshBattery();
+            if (_recoverIfUnresponsive()) {
+                return;
+            }
+            const auto snap = _device->snapshot();
+            auto it = snap->features.find("battery");
+            const bool batterySettled = (it == snap->features.end() || it->second.availability == "valid" || it->second.availability == "unsupported");
+            _nextBattery = _now() + std::chrono::seconds(batterySettled ? 30 : 5);
         }
         return;
     }
     if (!_automatic) return;
     if (_wasConnected) {
         _wasConnected = false;
-        _lostLink = true;
         _device->disconnect();
         _lastError = "Bluetooth connection lost; reconnecting";
         _nextAttempt = _now(); _connectionState = "retrying";
@@ -162,27 +230,38 @@ void DeviceService::tick() {
     const bool due = _now() >= _nextAttempt;
     if (!due && _now() < _nextScan) return;
     _nextScan = _now() + std::chrono::seconds(2);
+    bool unanswered = false;
     try {
-        auto candidates = _candidates();
+        const auto candidates = _candidates();
         const bool added = _scan(candidates);
-        // After a lost link the headset is usually off. Calling it while it
-        // starts can leave it stuck until it is turned off and on again, so
-        // wait until it has connected to the computer by itself.
-        if (_lostLink) std::erase_if(candidates, [](const auto& d) { return !d.connected.value_or(true); });
         if (!due && !added) return;
         if (added) _retrySeconds = 1;
         _connectionState = "searching";
         for (const auto& candidate : candidates) {
-            if (candidate.connected.value_or(false)) _lostLink = true; // until it answers
-            try { _connect(transport::DeviceAddress(candidate.address), candidate.name); return; }
-            catch (const std::exception& ex) { _lastError = ex.what(); if (_device) _device->disconnect(); }
+            try {
+                _connect(transport::DeviceAddress(candidate.address), candidate.name);
+                if (_device->isUnresponsive()) {
+                    throw SonyException(SonyErrorCode::Timeout, "Device did not respond during initialization");
+                }
+                return;
+            } catch (const std::exception& ex) {
+                _wasConnected = false;
+                _lastError = ex.what();
+                if (_device) _device->disconnect();
+                const auto* sonyError = dynamic_cast<const SonyException*>(&ex);
+                if (sonyError && sonyError->code() == SonyErrorCode::Timeout) unanswered = true;
+            }
         }
-        if (candidates.empty()) _lastError = _lostLink ? "Waiting for the headset to connect to the computer" : "No paired Sony device found";
+        if (candidates.empty()) _lastError = "No paired Sony device found";
     } catch (const std::exception& ex) {
         if (!due) return;
         _lastError = ex.what();
     }
     _connectionState = "retrying";
+    // The headset is on but not ready yet. Do not make it wait out the delay
+    // that built up while it was off.
+    if (unanswered && !_unanswered) _retrySeconds = 1;
+    _unanswered = unanswered;
     Logger::warn(LogCategory::Device, _lastError + "; retry in " + std::to_string(_retrySeconds) + "s");
     _nextAttempt = _now() + std::chrono::seconds(_retrySeconds);
     _retrySeconds = std::min(30u, _retrySeconds * 2);

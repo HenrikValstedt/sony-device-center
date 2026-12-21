@@ -51,12 +51,13 @@ void SonyDevice::connect(const transport::DeviceAddress& address, std::string_vi
 
     {
         std::lock_guard lock(_stateMutex);
-        _state = {}; _refreshStep = 0; _colorAttempts = 0;
+        _state = {}; _refreshStep = 3; _consecutiveErrors.clear();
         const auto& c = _capabilities;
         for (const auto& [name, supported] : std::initializer_list<std::pair<std::string, bool>>{
             {"battery",c.battery},{"noiseControl",c.noiseCancelling || c.ambientSound},
             {"equalizer",c.equalizer},{"dsee",c.dsee},{"codec",c.codecInfo},{"firmware",c.firmwareInfo},{"color",c.colorInfo},
-            {"speakToChat",c.speakToChat},{"adaptiveVolume",c.adaptiveVolume},{"autoPowerOff",c.autoPowerOff}})
+            {"speakToChat",c.speakToChat},{"adaptiveVolume",c.adaptiveVolume},{"autoPowerOff",c.autoPowerOff},
+            {"listeningMode",c.listeningMode}})
             _state.features[name].availability = supported ? "unknown" : "unsupported";
     }
     _transport->connect(address);
@@ -71,7 +72,7 @@ void SonyDevice::connect(const transport::DeviceAddress& address, std::string_vi
             // connect and let the caller retry on a fresh connection (#11).
             Logger::warn(LogCategory::Device, "Device init handshake failed: " + std::string(ex.what()));
             if (_session) _session->disconnect();
-            throw;
+            throw SonyException(SonyErrorCode::Timeout, "Device did not respond during initialization");
         }
     }
 
@@ -103,6 +104,26 @@ void SonyDevice::disconnect() noexcept {
 
 bool SonyDevice::isConnected() const noexcept {
     return _session && _session->isConnected();
+}
+
+uint32_t SonyDevice::consecutiveNoAckTimeouts() const noexcept {
+    return _session ? _session->consecutiveNoAckTimeouts() : 0;
+}
+
+bool SonyDevice::isUnresponsive() const noexcept {
+    return isConnected() && consecutiveNoAckTimeouts() >= 3;
+}
+
+bool SonyDevice::hasUnsettledFeatures() const {
+    std::lock_guard lock(_stateMutex);
+    for (const auto& [name, status] : _state.features) {
+        // Asked once per connection, so polling faster would not settle it.
+        if (name == "color") continue;
+        if (status.availability == "unknown" || status.availability == "stale") {
+            return true;
+        }
+    }
+    return false;
 }
 
 SonyProtocolVersion SonyDevice::protocolVersion() const noexcept {
@@ -160,22 +181,32 @@ void SonyDevice::_onNotification(const protocol::SonyFrame& frame) {
         if (!_dispatcher.parseNotificationPayload(frame.payload, _state, false)) return;
         const auto opcode = frame.payload[0];
         feature = (opcode == 0x23 || opcode == 0x25) ? "battery" :
-            (opcode == 0x67 || opcode == 0x69) ? "noiseControl" : "equalizer";
+            (opcode == 0x67 || opcode == 0x69) ? "noiseControl" :
+            (opcode == 0xe3 || opcode == 0xe5 || opcode == 0xe7 || opcode == 0xe9) ? "listeningMode" : "equalizer";
         _markSuccess(feature);
+        if (feature == "listeningMode" && _protocol) {
+            _protocol->syncListeningModeState(_state.listeningMode);
+        }
         updated = std::make_shared<const protocol::DeviceState>(_state);
     }
     if (feature == "battery") _dispatcher.dispatch(protocol::BatteryChanged{updated->battery});
     if (feature == "noiseControl") _dispatcher.dispatch(protocol::NoiseControlChanged{updated->noiseControl});
     if (feature == "equalizer") _dispatcher.dispatch(protocol::EqualizerChanged{updated->equalizer});
+    if (feature == "listeningMode") _dispatcher.dispatch(protocol::ListeningModeChanged{updated->listeningMode});
     _dispatcher.dispatch(protocol::DeviceStateChanged{updated});
 }
 
 void SonyDevice::refreshAll() {
     refreshBattery();
+    if (isUnresponsive()) return;
     refreshNoiseControl();
+    if (isUnresponsive()) return;
     refreshEqualizer();
+    if (isUnresponsive()) return;
     refreshDsee();
-    // Read here and not only while polling, so the GUI shows the right artwork at once.
+    refreshListeningMode();
+    if (isUnresponsive()) return;
+    // Read here and not while polling, so the GUI shows the right artwork at once.
     refreshColor();
 }
 
@@ -252,6 +283,24 @@ void SonyDevice::refreshDsee() {
     }
 }
 
+void SonyDevice::refreshListeningMode() {
+    if (!_protocol) return;
+    if (!_capabilities.listeningMode) return;
+    try {
+        auto lm = _protocol->getListeningMode();
+        {
+            std::lock_guard lock(_stateMutex);
+            _state.listeningMode = lm;
+            _markSuccess("listeningMode");
+        }
+        _dispatcher.dispatch(protocol::ListeningModeChanged{lm});
+        _dispatcher.dispatch(protocol::DeviceStateChanged{snapshot()});
+    } catch (const SonyException& ex) {
+        _markError("listeningMode", ex);
+        Logger::debug(LogCategory::Device, "refreshListeningMode error: " + std::string(ex.what()));
+    }
+}
+
 void SonyDevice::setNoiseControl(const protocol::NoiseControlState& nc) {
     if (!_protocol) return;
     _protocol->setNoiseControl(nc);
@@ -286,17 +335,9 @@ void SonyDevice::setAmbient(int level, bool focusOnVoice) {
     setNoiseControl(nc);
 }
 
-void SonyDevice::_requireEqualizerCodec() {
-    // XM3 ACKs EQ writes over LDAC but does not apply them; SBC is verified.
-    if (_profile.model == protocol::SonyModel::WH1000XM3 && _protocol->getCodec() != "SBC")
-        throw SonyException(SonyErrorCode::Unsupported,
-            "WH-1000XM3 equalizer requires SBC. Select the SBC Bluetooth audio profile and retry.");
-}
-
 void SonyDevice::setEqualizerPreset(int preset) {
     if (preset < 0 || preset > 255) return;
     if (!_protocol) return;
-    _requireEqualizerCodec();
     _protocol->setEqualizerPreset(preset);
     {
         std::lock_guard lock(_stateMutex);
@@ -309,7 +350,6 @@ void SonyDevice::setEqualizerPreset(int preset) {
 
 void SonyDevice::setEqualizerCustom(int clearBass, const std::vector<int>& bands) {
     if (!_protocol) return;
-    _requireEqualizerCodec();
     _protocol->setEqualizerCustom(clearBass, bands);
     {
         std::lock_guard lock(_stateMutex);
@@ -335,8 +375,6 @@ void SonyDevice::setDsee(bool enabled) {
 
 void SonyDevice::setAutoPowerOff(int index) {
     if (!_protocol) return;
-    if (_profile.model == protocol::SonyModel::WH1000XM3 && index == 5)
-        throw SonyException(SonyErrorCode::Unsupported, "WH-1000XM3 has no wearing sensor; select an idle timer instead.");
     if (!protocol::autoPowerOffIndexSupported(_capabilities, index))
         throw SonyException(SonyErrorCode::Unsupported,
                             "Auto power off value " + std::to_string(index) + " is not supported by this device" +
@@ -373,14 +411,69 @@ void SonyDevice::setAdaptiveVolume(bool enabled) {
     _dispatcher.dispatch(protocol::DeviceStateChanged{snapshot()});
 }
 
+void SonyDevice::setListeningMode(protocol::ListeningMode mode, protocol::BackgroundMusicRoomSize roomSize) {
+    if (!_protocol) return;
+    protocol::ListeningModeState target;
+    {
+        std::lock_guard lock(_stateMutex);
+        target = _state.listeningMode;
+    }
+    target.mode = mode;
+    target.roomSize = roomSize;
+    try {
+        _protocol->setListeningMode(target);
+    } catch (const SonyException& ex) {
+        if (ex.code() == SonyErrorCode::Unsupported) {
+            protocol::ListeningModeState updated;
+            {
+                std::lock_guard lock(_stateMutex);
+                if (mode == protocol::ListeningMode::BackgroundMusic) {
+                    _state.listeningMode.bgmAvailable = false;
+                } else if (mode == protocol::ListeningMode::Cinema) {
+                    _state.listeningMode.cinemaAvailable = false;
+                }
+                updated = _state.listeningMode;
+            }
+            _dispatcher.dispatch(protocol::ListeningModeChanged{updated});
+            _dispatcher.dispatch(protocol::DeviceStateChanged{snapshot()});
+        }
+        throw;
+    }
+    protocol::ListeningModeState updated;
+    {
+        std::lock_guard lock(_stateMutex);
+        _state.listeningMode.mode = mode;
+        _state.listeningMode.roomSize = roomSize;
+        _markSuccess("listeningMode");
+        updated = _state.listeningMode;
+    }
+    _dispatcher.dispatch(protocol::ListeningModeChanged{updated});
+    _dispatcher.dispatch(protocol::DeviceStateChanged{snapshot()});
+}
+
 void SonyDevice::_markSuccess(const std::string& feature) {
     std::lock_guard lock(_stateMutex);
+    _consecutiveErrors[feature] = 0;
     _state.features[feature] = {"valid", protocol::stateTimestamp(), {}};
 }
 void SonyDevice::_markError(const std::string& feature, const SonyException& ex) {
     std::lock_guard lock(_stateMutex);
     auto& status = _state.features[feature];
-    status.availability = ex.code() == SonyErrorCode::Unsupported ? "unsupported" : status.lastSuccessMs ? "stale" : "unknown";
+    auto& errs = _consecutiveErrors[feature];
+    ++errs;
+    const bool optionalSetting =
+        (feature == "speakToChat" || feature == "adaptiveVolume" || feature == "autoPowerOff");
+    if (ex.code() == SonyErrorCode::Unsupported) {
+        status.availability = "unsupported";
+    } else if (status.lastSuccessMs > 0) {
+        // Keep valid confirmed state across transient timeouts.
+        status.availability = (ex.code() == SonyErrorCode::Timeout && errs < 3) ? "valid" : "stale";
+    } else if (optionalSetting && ex.code() == SonyErrorCode::Timeout && errs >= 2 && isConnected()) {
+        // Firmware that ACKs without replying on optional settings should not stall polling every cycle.
+        status.availability = "unsupported";
+    } else {
+        status.availability = "unknown";
+    }
     status.error = ex.what();
 }
 void SonyDevice::refreshCodec() {
@@ -410,11 +503,10 @@ void SonyDevice::refreshFirmware() {
 void SonyDevice::refreshColor() {
     if (!_protocol || !_capabilities.colorInfo) return;
     {
-        // The color never changes, so one answer per connection is enough. A
-        // headset that has just connected can miss the first request.
+        // The color never changes, so ask once per connection, answered or not.
         std::lock_guard lock(_stateMutex);
-        if (_state.colorCode || _colorAttempts >= 3) return;
-        ++_colorAttempts;
+        const auto& status = _state.features["color"];
+        if (status.lastSuccessMs || !status.error.empty()) return;
     }
     try {
         const int value = _protocol->getColorCode();
@@ -427,28 +519,85 @@ void SonyDevice::refreshColor() {
 
 void SonyDevice::refreshSettingsStep() {
     if (!_protocol || !isConnected()) return;
-    // Nine steps, each scheduled separately. Optional features are never probed
-    // on profiles that don't advertise them.
-    const auto step = _refreshStep++ % 9;
-    if (step == 0) { refreshNoiseControl(); return; }
-    if (step == 1) { refreshEqualizer(); return; }
-    if (step == 2) { refreshDsee(); return; }
-    if (step == 3) { refreshCodec(); return; }
-    if (step == 4) { refreshFirmware(); return; }
-    if (step == 8) { refreshColor(); return; }
-    std::string feature;
-    try {
-        if (step == 5 && _capabilities.speakToChat) {
-            feature = "speakToChat"; auto value = _protocol->getSpeakToChat();
-            std::lock_guard lock(_stateMutex); _state.speakToChat = value; _markSuccess(feature);
-        } else if (step == 6 && _capabilities.adaptiveVolume) {
-            feature = "adaptiveVolume"; auto value = _protocol->getAdaptiveVolume();
-            std::lock_guard lock(_stateMutex); _state.adaptiveVolume = value; _markSuccess(feature);
-        } else if (step == 7 && _capabilities.autoPowerOff) {
-            feature = "autoPowerOff"; auto value = _protocol->getAutoPowerOff();
-            std::lock_guard lock(_stateMutex); _state.autoPowerOff = value; _markSuccess(feature);
+    auto featureAvailability = [this](const char* name) {
+        std::lock_guard lock(_stateMutex);
+        auto it = _state.features.find(name);
+        return it == _state.features.end() ? std::string{} : it->second.availability;
+    };
+    auto pollable = [&featureAvailability](const char* name) {
+        return featureAvailability(name) != "unsupported";
+    };
+
+    // Execute at most one inquiry per call, advancing past disabled or static slots.
+    // Step 8 is the Listening Mode refresh (PR #93).
+    for (unsigned attempt = 0; attempt < 9; ++attempt) {
+        const auto step = _refreshStep++ % 9;
+        if (step == 0) {
+            if (_capabilities.noiseCancelling || _capabilities.ambientSound) {
+                refreshNoiseControl();
+                return;
+            }
+            continue;
         }
-    } catch (const SonyException& ex) { if (!feature.empty()) _markError(feature, ex); }
-    _dispatcher.dispatch(protocol::DeviceStateChanged{snapshot()});
+        if (step == 8) {
+            if (_capabilities.listeningMode) {
+                refreshListeningMode();
+                return;
+            }
+            continue;
+        }
+        if (step == 1) {
+            if (_capabilities.equalizer) {
+                refreshEqualizer();
+                return;
+            }
+            continue;
+        }
+        if (step == 2) {
+            if (_capabilities.dsee) {
+                refreshDsee();
+                return;
+            }
+            continue;
+        }
+        std::string feature;
+        bool queried = false;
+        try {
+            if (step == 3 && _capabilities.codecInfo) {
+                feature = "codec";
+                queried = true;
+                auto value = _protocol->getCodec();
+                if (value.empty()) throw SonyException(SonyErrorCode::InvalidResponse, "Codec not reported");
+                std::lock_guard lock(_stateMutex); _state.codec = value; _markSuccess(feature);
+            } else if (step == 4 && _capabilities.firmwareInfo && featureAvailability("firmware") != "valid") {
+                feature = "firmware";
+                queried = true;
+                auto value = _protocol->getFirmwareVersion();
+                if (value.empty()) throw SonyException(SonyErrorCode::InvalidResponse, "Firmware not reported");
+                std::lock_guard lock(_stateMutex); _state.firmware = value; _markSuccess(feature);
+            } else if (step == 5 && _capabilities.speakToChat && pollable("speakToChat")) {
+                feature = "speakToChat";
+                queried = true;
+                auto value = _protocol->getSpeakToChat();
+                std::lock_guard lock(_stateMutex); _state.speakToChat = value; _markSuccess(feature);
+            } else if (step == 6 && _capabilities.adaptiveVolume && pollable("adaptiveVolume")) {
+                feature = "adaptiveVolume";
+                queried = true;
+                auto value = _protocol->getAdaptiveVolume();
+                std::lock_guard lock(_stateMutex); _state.adaptiveVolume = value; _markSuccess(feature);
+            } else if (step == 7 && _capabilities.autoPowerOff && pollable("autoPowerOff")) {
+                feature = "autoPowerOff";
+                queried = true;
+                auto value = _protocol->getAutoPowerOff();
+                std::lock_guard lock(_stateMutex); _state.autoPowerOff = value; _markSuccess(feature);
+            }
+        } catch (const SonyException& ex) {
+            if (!feature.empty()) _markError(feature, ex);
+        }
+        if (queried) {
+            _dispatcher.dispatch(protocol::DeviceStateChanged{snapshot()});
+            return;
+        }
+    }
 }
 } // namespace sony::core
