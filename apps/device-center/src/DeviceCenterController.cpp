@@ -78,6 +78,9 @@ void DeviceCenterController::_applySnapshot(const QByteArray& data) {
     if (!s.contains("features")) {
         _batteryLevel = -1; _noiseControlMode = "unknown";
         _batteryLeft = _batteryRight = _batteryCase = -1;
+        _listeningMode = "unknown";
+        _bgmAvailable = true; _cinemaAvailable = true;
+        _bgmUnavailableReason.clear(); _cinemaUnavailableReason.clear();
         emit stateChanged(); return;
     }
     _features = s.value("features").toObject().toVariantMap();
@@ -94,6 +97,13 @@ void DeviceCenterController::_applySnapshot(const QByteArray& data) {
     const auto nc = s.value("noiseControl").toObject();
     _noiseControlMode = _connected && valid("noiseControl") ? nc.value("mode").toString() : "unknown";
     _ambientLevel = nc.value("ambientLevel").toInt(); _focusOnVoice = nc.value("focusOnVoice").toBool();
+    const auto lm = s.value("listeningMode").toObject();
+    _listeningMode = _connected && valid("listeningMode") ? lm.value("mode").toString("standard") : "unknown";
+    _listeningRoomSize = lm.value("roomSize").toString("small");
+    _bgmAvailable = !_connected || lm.value("bgmAvailable").toBool(true);
+    _cinemaAvailable = !_connected || lm.value("cinemaAvailable").toBool(true);
+    _bgmUnavailableReason = _connected ? lm.value("bgmUnavailableReason").toString() : QString();
+    _cinemaUnavailableReason = _connected ? lm.value("cinemaUnavailableReason").toString() : QString();
     const auto eq = s.value("equalizer").toObject();
     _equalizerPreset = valid("equalizer") ? eq.value("preset").toInt() : -1;
     _equalizerPresetName = valid("equalizer") ? eq.value("presetName").toString() : "Unknown";
@@ -126,6 +136,12 @@ bool DeviceCenterController::dsee() const { return _dsee; }
 bool DeviceCenterController::speakToChat() const { return _speakToChat; }
 bool DeviceCenterController::adaptiveVolume() const { return _adaptiveVolume; }
 int DeviceCenterController::autoPowerOff() const { return _autoPowerOff; }
+QString DeviceCenterController::listeningMode() const { return _listeningMode; }
+QString DeviceCenterController::listeningRoomSize() const { return _listeningRoomSize; }
+bool DeviceCenterController::bgmAvailable() const { return _bgmAvailable; }
+bool DeviceCenterController::cinemaAvailable() const { return _cinemaAvailable; }
+QString DeviceCenterController::bgmUnavailableReason() const { return _bgmUnavailableReason; }
+QString DeviceCenterController::cinemaUnavailableReason() const { return _cinemaUnavailableReason; }
 
 QString DeviceCenterController::heroImagePath() const {
     QString lower = _deviceName.toLower();
@@ -179,6 +195,8 @@ bool DeviceCenterController::hasSpeakToChat() const { return _capabilities.value
 bool DeviceCenterController::hasAdaptiveVolume() const { return _capabilities.value("adaptiveVolume").toBool(); }
 bool DeviceCenterController::autoPowerOffWearOrNever() const { return _capabilities.value("autoPowerOffChoices").toString() == "wearOrNever"; }
 
+bool DeviceCenterController::hasListeningMode() const { return _capabilities.value("listeningMode").toBool(); }
+
 QVariantList DeviceCenterController::pairedDevices() const { return _pairedDevices; }
 
 void DeviceCenterController::setAnc(bool enabled) { _send("anc", {{"enabled",enabled}}); }
@@ -196,6 +214,13 @@ void DeviceCenterController::setDsee(bool enabled) { _send("dsee", {{"enabled",e
 void DeviceCenterController::setSpeakToChat(bool enabled) { _send("speakToChat", {{"enabled",enabled}}); }
 void DeviceCenterController::setAdaptiveVolume(bool enabled) { _send("adaptiveVolume", {{"enabled",enabled}}); }
 void DeviceCenterController::setAutoPowerOff(int index) { _send("autoPowerOff", {{"index",index}}); }
+void DeviceCenterController::setListeningMode(const QString& mode, const QString& roomSize) {
+    QJsonObject params{{"mode", mode}};
+    if (!roomSize.isEmpty()) {
+        params.insert("roomSize", roomSize);
+    }
+    _send("listeningMode", params);
+}
 void DeviceCenterController::connectDevice(const QString& address, const QString& name) { _send("connect", {{"address",address},{"name",name}}); }
 void DeviceCenterController::disconnectDevice() { _send("disconnect"); }
 void DeviceCenterController::refreshDiscoveredDevices() {

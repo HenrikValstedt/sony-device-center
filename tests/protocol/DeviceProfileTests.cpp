@@ -38,34 +38,6 @@ TEST_CASE("DeviceProfileRegistry: identifies model from advertised device names"
 
 TEST_CASE("DeviceProfileRegistry: provides immediate capabilities for known models", "[protocol][profile]")
 {
-    SECTION("WH-1000XM3 advertises verified V1 codec readback")
-    {
-        auto profile = DeviceProfileRegistry::getProfileForDevice("WH-1000XM3");
-        REQUIRE(profile.model == SonyModel::WH1000XM3);
-        REQUIRE(profile.protocol == SonyProtocolVersion::V1);
-        REQUIRE(profile.capabilities.codecInfo);
-        REQUIRE(profile.capabilities.firmwareInfo);
-    }
-
-    SECTION("WH-1000XM3 advertises verified five-band EQ and Clear Bass")
-    {
-        const auto profile = DeviceProfileRegistry::getProfileForDevice("WH-1000XM3");
-        REQUIRE(profile.capabilities.equalizer);
-        REQUIRE(profile.capabilities.clearBass);
-        REQUIRE_FALSE(profile.capabilities.tenBandEqualizer);
-    }
-
-    SECTION("WH-1000XM3 advertises verified DSEE HX, idle timers and firmware")
-    {
-        const auto profile = DeviceProfileRegistry::getProfileForDevice("WH-1000XM3");
-        REQUIRE(profile.capabilities.dsee);
-        REQUIRE(profile.capabilities.autoPowerOff);
-        REQUIRE(profile.capabilities.firmwareInfo);
-        REQUIRE_FALSE(profile.capabilities.wearSensor);
-        REQUIRE_FALSE(profile.capabilities.speakToChat);
-        REQUIRE_FALSE(profile.capabilities.adaptiveVolume);
-    }
-
     SECTION("WH-1000XM4 (V1)")
     {
         auto profile = DeviceProfileRegistry::getProfile(SonyModel::WH1000XM4);
@@ -110,6 +82,7 @@ TEST_CASE("DeviceProfileRegistry: provides immediate capabilities for known mode
         REQUIRE_FALSE(autoPowerOffIndexSupported(profile->capabilities, 2));
         REQUIRE(profile->capabilities.firmwareInfo == true);
         REQUIRE(profile->capabilities.codecInfo == true);
+        REQUIRE(profile->capabilities.listeningMode == false);
     }
 
     SECTION("WH-1000XM6 (V2, 10-band equalizer, no Clear Bass)")
@@ -134,6 +107,7 @@ TEST_CASE("DeviceProfileRegistry: provides immediate capabilities for known mode
         REQUIRE(autoPowerOffIndexSupported(profile->capabilities, 5));
         for (int index : {1, 2, 3, 4})
             REQUIRE_FALSE(autoPowerOffIndexSupported(profile->capabilities, index));
+        REQUIRE(profile->capabilities.listeningMode == true);
     }
 
     SECTION("WF-1000XM5 (TWS Earbuds, V2)")

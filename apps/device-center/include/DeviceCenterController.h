@@ -4,7 +4,6 @@
 #include <QThread>
 #include <QJsonObject>
 #include <QString>
-#include <QStringList>
 #include <QVariantList>
 #include <memory>
 #include <string>
@@ -44,6 +43,12 @@ class DeviceCenterController : public QObject {
     Q_PROPERTY(bool speakToChat READ speakToChat NOTIFY stateChanged)
     Q_PROPERTY(bool adaptiveVolume READ adaptiveVolume NOTIFY stateChanged)
     Q_PROPERTY(int autoPowerOff READ autoPowerOff NOTIFY stateChanged)
+    Q_PROPERTY(QString listeningMode READ listeningMode NOTIFY stateChanged)
+    Q_PROPERTY(QString listeningRoomSize READ listeningRoomSize NOTIFY stateChanged)
+    Q_PROPERTY(bool bgmAvailable READ bgmAvailable NOTIFY stateChanged)
+    Q_PROPERTY(bool cinemaAvailable READ cinemaAvailable NOTIFY stateChanged)
+    Q_PROPERTY(QString bgmUnavailableReason READ bgmUnavailableReason NOTIFY stateChanged)
+    Q_PROPERTY(QString cinemaUnavailableReason READ cinemaUnavailableReason NOTIFY stateChanged)
     Q_PROPERTY(QString heroImagePath READ heroImagePath NOTIFY stateChanged)
 
     Q_PROPERTY(bool hasAnc READ hasAnc NOTIFY capabilitiesChanged)
@@ -52,11 +57,10 @@ class DeviceCenterController : public QObject {
     Q_PROPERTY(bool hasClearBass READ hasClearBass NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool tenBandEqualizer READ tenBandEqualizer NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool hasDsee READ hasDsee NOTIFY capabilitiesChanged)
-    Q_PROPERTY(QString dseeName READ dseeName NOTIFY capabilitiesChanged)
-    Q_PROPERTY(QStringList autoPowerOffOptions READ autoPowerOffOptions NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool hasSpeakToChat READ hasSpeakToChat NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool hasAdaptiveVolume READ hasAdaptiveVolume NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool autoPowerOffWearOrNever READ autoPowerOffWearOrNever NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool hasListeningMode READ hasListeningMode NOTIFY capabilitiesChanged)
 
     Q_PROPERTY(QVariantList pairedDevices READ pairedDevices NOTIFY pairedDevicesChanged)
 
@@ -95,6 +99,12 @@ public:
     [[nodiscard]] bool speakToChat() const;
     [[nodiscard]] bool adaptiveVolume() const;
     [[nodiscard]] int autoPowerOff() const;
+    [[nodiscard]] QString listeningMode() const;
+    [[nodiscard]] QString listeningRoomSize() const;
+    [[nodiscard]] bool bgmAvailable() const;
+    [[nodiscard]] bool cinemaAvailable() const;
+    [[nodiscard]] QString bgmUnavailableReason() const;
+    [[nodiscard]] QString cinemaUnavailableReason() const;
     [[nodiscard]] QString heroImagePath() const;
 
     [[nodiscard]] bool hasAnc() const;
@@ -103,11 +113,10 @@ public:
     [[nodiscard]] bool hasClearBass() const;
     [[nodiscard]] bool tenBandEqualizer() const;
     [[nodiscard]] bool hasDsee() const;
-    [[nodiscard]] QString dseeName() const;
-    [[nodiscard]] QStringList autoPowerOffOptions() const;
     [[nodiscard]] bool hasSpeakToChat() const;
     [[nodiscard]] bool hasAdaptiveVolume() const;
     [[nodiscard]] bool autoPowerOffWearOrNever() const;
+    [[nodiscard]] bool hasListeningMode() const;
 
     [[nodiscard]] QVariantList pairedDevices() const;
 
@@ -125,6 +134,7 @@ public:
     Q_INVOKABLE void setSpeakToChat(bool enabled);
     Q_INVOKABLE void setAdaptiveVolume(bool enabled);
     Q_INVOKABLE void setAutoPowerOff(int index);
+    Q_INVOKABLE void setListeningMode(const QString& mode, const QString& roomSize = QString());
 
     Q_INVOKABLE void setAutostart(bool enable);
     Q_INVOKABLE void setLanguage(const QString& langCode);
@@ -174,6 +184,12 @@ private:
     bool _speakToChat{false};
     bool _adaptiveVolume{false};
     int _autoPowerOff{0};
+    QString _listeningMode{"unknown"};
+    QString _listeningRoomSize{"small"};
+    bool _bgmAvailable{true};
+    bool _cinemaAvailable{true};
+    QString _bgmUnavailableReason;
+    QString _cinemaUnavailableReason;
     QVariantList _pairedDevices;
     QString _currentLanguage{"en"};
 

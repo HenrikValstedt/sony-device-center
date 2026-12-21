@@ -120,7 +120,8 @@ const std::vector<DeviceProfile>& getStaticProfiles() {
                 .colorInfo = true,
                 .codecInfo = true,
                 .wearSensor = true,
-                .multipoint = true
+                .multipoint = true,
+                .listeningMode = true
             }
         },
         // WF-1000XM4 (V2 protocol, TWS dual battery + case, speak to chat, wear sensor)
